@@ -20,7 +20,27 @@ ha han hasta hay la las le les lo los me mi mis muy nada nadie ni no nos nosotro
 porque pues que quien se sea ser si sin sino sobre son su sus también tan tanto te ti tu tus un una uno unos unas y ya yo
 qué cómo cuándo dónde quién él tú sí más mí está están estar estoy soy eres somos fue sido hace hizo""".split())
 
-TYPES = {"consonante": "Consonante", "asonante": "Asonante", "multisilabica": "Multisilábica"}
+TYPES = {"consonante": "Consonante", "asonante": "Asonante", "multisilabica": "Multisilábica", "cercana": "Cercana"}
+KINDS = dict(TYPES, frase="Frase")  # tipos que ofrece la app (frase se arma combinando palabras)
+
+# rima cercana: consonantes que "suenan parecido" cuentan como iguales
+_NEAR = {"b": "P", "p": "P", "d": "P", "t": "P", "g": "P", "k": "P",
+         "m": "N", "n": "N", "ñ": "N", "r": "L", "l": "L",
+         "s": "S", "f": "S", "j": "S", "y": "Y", "ch": "Y"}
+
+
+def _near(sound: str) -> str:
+    out, i = [], 0
+    while i < len(sound):
+        two = sound[i:i + 2]
+        if two == "ch":
+            out.append("Y"); i += 2; continue
+        if two == "rr":
+            out.append("L"); i += 2; continue
+        out.append(_NEAR.get(sound[i], sound[i]))
+        i += 1
+    near = "".join(out)
+    return near[:-1] if near.endswith("S") and len(near) > 2 else near  # caminos ≈ camino
 
 
 def _plain(c: str) -> str:
@@ -120,40 +140,192 @@ def keys(word: str) -> dict[str, str] | None:
     # (la barra marca dónde cae el acento, para que "noche" no rime con "poder")
     pre = _plain(w[mains[k - 1]]) if k >= 1 else ""
     multi = f"{pre}|{ason}" if len(mains) >= 2 else ""
+    cons = _sound(w[mains[k]:])
     return {
-        "consonante": _sound(w[mains[k]:]),
+        "consonante": cons,
         "asonante": ason,
         "multisilabica": multi,
+        "cercana": _near(cons),
     }
 
 
-class RhymeIndex:
-    """Índice de palabras precalculado (assets/rimas_es.tsv: palabra, consonante, asonante, multisílaba)."""
+def vowel_profile(word: str):
+    """(vocales de todas las sílabas, sílabas desde la tónica al final). camino -> ("aio", 2)."""
+    a = analyze(word)
+    if a is None:
+        return None
+    k, mains, w = a
+    return "".join(_plain(w[i]) for i in mains), len(mains) - k
 
-    def __init__(self, path: str | None = None):
-        path = path or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "rimas_es.tsv")
+
+# palabras cortas que van bien delante de un sustantivo o adjetivo para armar frases
+SHORT = ["mi", "tu", "su", "la", "el", "un", "una", "de", "del", "al", "sin", "con", "por", "en", "mis", "tus", "los",
+         "las", "esa", "ese", "esta", "este", "toda", "todo", "cada", "otra", "otro", "pura", "puro", "tanta", "tanto"]
+# palabras que no son sustantivos ni adjetivos (no sirven después de «mi», «la»…)
+NOT_NOUN = STOP | set("""hacia mientras según durante mediante contra entre sobre tras ante bajo desde hasta donde cuando
+como cual cuyo quien aunque porque pues entonces también tampoco siempre nunca jamás todavía aún ahora luego después
+antes acá allá aquí allí ahí así bien mal muy mucho poco tanto bastante demasiado casi solo sólo apenas quizás quizá
+tal vez cerca lejos dentro fuera encima debajo delante detrás adelante atrás arriba abajo hoy ayer mañana tarde
+pronto ya sí no nada algo alguien nadie todo toda todos todas cada cualquier ningún ninguna alguno alguna otro otra
+mismo misma sino ni pero sea son era fue han había hay es está están estaba tiene tienen tenía hace hacen""".split())
+
+
+FEM = {"la", "una", "esa", "esta", "toda", "otra", "pura", "tanta"}
+MASC = {"el", "un", "ese", "este", "todo", "otro", "puro", "tanto", "del", "al"}
+PLURAL = {"mis", "tus", "los", "las"}
+SINGULAR = {"mi", "tu", "su"}
+
+
+def agrees(short: str, w: str) -> bool:
+    """Concordancia aproximada de género y número: «la casa», «el hombre», «mis sueños» (no «los mayor»)."""
+    fem_end = w.endswith(("a", "ión", "dad", "tud", "umbre"))
+    if short in FEM:
+        return fem_end and not w.endswith("s")
+    if short in MASC:
+        return not fem_end and not w.endswith("s")
+    if short == "las":
+        return w.endswith("as")
+    if short in PLURAL:
+        return w.endswith("s") and not (short == "los" and w.endswith("as"))
+    if short in SINGULAR:
+        return not w.endswith("s")
+    return True
+
+
+def looks_spanish(w: str) -> bool:
+    """Descarta palabras que claramente no son del español (boom, zoom, freedom…)."""
+    if any(x in w for x in ("w", "k", "oo", "ee", "th", "sh", "ph")):
+        return False
+    return not (w[-1] in "mbpdgtcfv" and len(w) > 3 and not w.endswith(("d", "t")))
+
+
+class RhymeIndex:
+    """Índice de palabras precalculado (assets/rimas_es.tsv: palabra, claves de rima por tipo, perfil de vocales)."""
+
+    def __init__(self, path: str | None = None, thesaurus_path: str | None = None):
+        assets = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+        path = path or os.path.join(assets, "rimas_es.tsv")
+        self.thesaurus_path = thesaurus_path or os.path.join(assets, "sinonimos_es.tsv")
         self.index = {t: {} for t in TYPES}
+        self.rank, self.profile, self.by_profile = {}, {}, {}
         with open(path, encoding="utf-8") as f:
-            for line in f:
-                word, *ks = line.rstrip("\n").split("\t")
-                for t, key in zip(TYPES, ks):
+            for i, line in enumerate(f):
+                word, *cols = line.rstrip("\n").split("\t")
+                self.rank[word] = i
+                for t, key in zip(TYPES, cols):
                     if key:
                         self.index[t].setdefault(key, []).append(word)
+                if len(cols) > len(TYPES) and cols[len(TYPES)]:
+                    v, st = cols[len(TYPES)].split("|")
+                    self.profile[word] = (v, int(st))
+                    self.by_profile.setdefault((v, int(st)), []).append(word)
+        self._vocab = None
+
+    @property
+    def vocab(self) -> set:
+        """Palabras "de diccionario" (aparecen en el tesauro): suben en las sugerencias, bajan los nombres propios."""
+        if self._vocab is None:
+            v = set()
+            try:
+                with open(self.thesaurus_path, encoding="utf-8") as f:
+                    for line in f:
+                        w, syns = line.rstrip("\n").split("\t")
+                        v.add(w)
+                        v.update(x.lower() for x in syns.split("|") if " " not in x)
+            except OSError:
+                pass
+            self._vocab = v
+        return self._vocab
+
+    def _sort(self, words, target_syll):
+        vocab = self.vocab
+
+        def score(w):
+            syl = len(self.profile.get(w, ("",))[0]) or target_syll
+            return (w not in vocab, abs(syl - target_syll), self.rank.get(w, 10 ** 6))
+        return sorted(words, key=score)
 
     def find(self, word: str, kind: str = "consonante", limit: int = 40) -> list[str]:
+        if kind == "frase":
+            return self.phrases(word, limit=limit)
         ks = keys(word)
-        if not ks or not ks[kind]:
+        if not ks or not ks.get(kind):
             return []
         base = _letters(word)
-        out = []
+        prof = vowel_profile(base)
+        target_syll = len(prof[0]) if prof else 2
+        cands = []
         for cand in self.index[kind].get(ks[kind], []):
-            # fuera la misma palabra y las que solo le agregan algo delante (amor / desamor)
-            if cand == base or cand in STOP or cand.endswith(base) or base.endswith(cand):
+            # fuera la misma palabra, las que solo le agregan algo delante (amor / desamor) y las muletillas
+            if cand == base or cand in STOP or len(cand) < 2 or cand.endswith(base) or base.endswith(cand):
                 continue
+            if cand.rstrip("s") == base.rstrip("s") or not looks_spanish(cand):
+                continue
+            if kind == "cercana" and (len(cand) < 4 or (cand not in self.vocab and self.rank.get(cand, 10 ** 6) > 8000)):
+                continue  # fuera siglas, nombres y palabras de otros idiomas
+            if kind == "cercana" and ks["consonante"] == (keys(cand) or {}).get("consonante"):
+                continue  # en "cercana" solo las que no son rima perfecta
+            cands.append(cand)
+        out, seen = [], set()
+        for cand in self._sort(cands, target_syll):
+            stem = cand[:-1] if cand.endswith("s") else cand
+            if stem in seen:  # camino / caminos: basta una
+                continue
+            seen.add(stem)
+            seen.add(cand)
             out.append(cand)
             if len(out) >= limit:
                 break
         return out
+
+    def phrases(self, line: str, syllables: int = 3, limit: int = 30) -> list[str]:
+        """Rimas multisilábicas de frase: palabras o pares «palabra corta + palabra» con las mismas vocales
+        y el mismo acento que las últimas sílabas de la barra. «la calle de noche» -> «a-e-o-e»…"""
+        ws = [w for w in "".join(c if c.isalpha() else " " for c in line.lower()).split()]
+        if not ws:
+            return []
+        seq, stress = "", None
+        for w in ws:
+            p = vowel_profile(w)
+            if p:
+                seq += p[0]
+                stress = p[1]
+        if not seq or stress is None:
+            return []
+        k = max(2, min(syllables, len(seq)))
+        if k < stress:
+            k = stress
+        pattern = seq[-k:]
+        last = ws[-1]
+        out = []
+        # 1) una sola palabra que ya tenga ese final de vocales y el mismo acento
+        singles = [w for (v, st), lst in self.by_profile.items() if st == stress and len(v) >= k and v.endswith(pattern)
+                   for w in lst]
+        vocab = self.vocab
+        for w in self._sort(singles, len(pattern))[:limit // 2]:
+            if w != last and w not in STOP and looks_spanish(w):
+                out.append(w)
+        # 2) palabra corta + palabra: «mi destino», «la madre»…
+        for sw in SHORT:
+            sp = vowel_profile(sw)
+            if not sp:
+                continue
+            sv = sp[0]
+            if not pattern.startswith(sv) or len(sv) >= len(pattern):
+                continue
+            rest = pattern[len(sv):]
+            lst = self.by_profile.get((rest, stress), [])
+            ok = [x for x in lst if x != last and x not in NOT_NOUN and x in vocab and len(x) >= 3 and looks_spanish(x)
+                  and agrees(sw, x)]
+            for w in self._sort(ok, len(rest))[:2]:
+                out.append(f"{sw} {w}")
+        # orden: primero palabras de diccionario
+        seen, final = set(), []
+        for x in out:
+            if x not in seen:
+                seen.add(x)
+                final.append(x)
+        return final[:limit]
 
 
 def last_word(text: str) -> str:

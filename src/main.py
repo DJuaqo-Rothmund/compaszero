@@ -16,7 +16,7 @@ import flet_audio_recorder as far
 from cz import beats, discover, guide, inspiration, markup
 from cz.db import SECTIONS, STATUSES, Notebook
 from cz.look import ACCENTS, FONTS, REC, TEXTURES, THEMES, Look
-from cz.rhymes import TYPES, RhymeIndex, last_word, stress_info
+from cz.rhymes import KINDS, TYPES, RhymeIndex, last_word, stress_info
 from cz.rhymes import keys as rhyme_keys
 from cz.spelling import Speller, Thesaurus
 from cz.syllables import count_line, count_line_sung, sinalefas, words
@@ -512,9 +512,11 @@ class App:
     def rhyme_word(self, w, on_click=None, size=15):
         """Palabra sugerida con su terminación (desde la vocal tónica) destacada."""
         L = self.L
-        k = self.ending_index(w)
-        t = ft.Text(spans=[ft.TextSpan(w[:k], ft.TextStyle(color=L.muted)),
-                           ft.TextSpan(w[k:], ft.TextStyle(color=L.accent, weight=ft.FontWeight.BOLD))],
+        head, _, last = w.rpartition(" ")
+        k = self.ending_index(last)
+        pre = (head + " " if head else "") + last[:k]
+        t = ft.Text(spans=[ft.TextSpan(pre, ft.TextStyle(color=L.muted)),
+                           ft.TextSpan(last[k:], ft.TextStyle(color=L.accent, weight=ft.FontWeight.BOLD))],
                     font_family="Hand", size=size)
         return ft.Container(t, padding=ft.Padding.symmetric(vertical=4, horizontal=12), border_radius=12,
                             bgcolor=W(.9, L.surface2), on_click=on_click, ink=on_click is not None)
@@ -587,7 +589,9 @@ class App:
         count = self.txt("", 11, L.muted)
         title = self.txt("", 11, L.muted)
         suggest = ft.Row(scroll=ft.ScrollMode.AUTO, spacing=6)
-        rhyme_box = ft.Column([title, suggest], spacing=4, visible=self.rhyme_kind is not None)
+        targets = ft.Row(scroll=ft.ScrollMode.AUTO, spacing=6)
+        rhyme_box = ft.Column([targets, title, suggest], spacing=4, visible=self.rhyme_kind is not None)
+        self.rhyme_pick = getattr(self, "rhyme_pick", 0)  # 0 = última palabra, 1 = penúltima…
         field = ft.TextField(
             hint_text=hint, expand=True, border_radius=22, filled=True, fill_color=W(.95, L.surface2),
             border_color=L.line, focused_border_color=L.accent, cursor_color=L.accent,
@@ -604,10 +608,26 @@ class App:
             t = field.value or ""
             count.value = f"{count_line(t)} sílabas · {count_line_sung(t)} al rapear" if t.strip() else ""
             if self.rhyme_kind:
-                target = last_word(t) or last_word(context())
-                words_ = self.rhymes.find(target, self.rhyme_kind, 40) if target else []
-                title.value = (f"{TYPES[self.rhyme_kind]} con «{target}»" if words_ else
-                               (f"Sin rimas para «{target}»" if target else "Escribe una palabra para ver rimas"))
+                line = t if last_word(t) else context()
+                ws = words(markup.plain(line))[-4:]
+                if self.rhyme_kind == "frase":
+                    targets.controls = []
+                    target = " ".join(ws[-3:])
+                    words_ = self.rhymes.phrases(markup.plain(line), 3, 30) if ws else []
+                    label = f"Frases que riman con «{target}»"
+                else:
+                    pick = min(self.rhyme_pick, max(len(ws) - 1, 0))
+                    target = ws[-1 - pick] if ws else ""
+                    words_ = self.rhymes.find(target, self.rhyme_kind, 40) if target else []
+                    label = f"{KINDS[self.rhyme_kind]} con «{target}»"
+
+                    def choose(i):
+                        self.rhyme_pick = i
+                        refresh()
+                    targets.controls = ([self.txt("Rimar con:", 11, L.muted)] +
+                                        [self.chip(w, i == pick, lambda e, i=i: choose(i), small=True)
+                                         for i, w in reversed(list(enumerate(reversed(ws))))]) if len(ws) > 1 else []
+                title.value = label if words_ else (f"Sin rimas para «{target}»" if target else "Escribe una palabra para ver rimas")
                 suggest.controls = [self.rhyme_word(w, lambda e, w=w: insert(w)) for w in words_]
             safe_update(count, rhyme_box)
 
@@ -624,7 +644,7 @@ class App:
 
         def kind_chips():
             return ([self.txt("Rimas", 12, L.muted)] +
-                    [self.chip(n, self.rhyme_kind == k, lambda e, k=k: pick_kind(k), small=True) for k, n in TYPES.items()] +
+                    [self.chip(n, self.rhyme_kind == k, lambda e, k=k: pick_kind(k), small=True) for k, n in KINDS.items()] +
                     [self.chip("¿?", False, lambda e: self.go("guide"), small=True)])
 
         def dictate(e):
@@ -799,7 +819,7 @@ class App:
         secs = ft.Row([self.chip(s, self.section == s, lambda e, s=s: self.go("song", section=s), small=True) for s in SECTIONS],
                       spacing=6, scroll=ft.ScrollMode.AUTO)
         comp = self.composer(f"Barra en {self.section}…", lambda t: (self.nb.add_bar(t, song.id, self.section), self.render()),
-                             context=lambda: bars[-1].text if bars else "")
+                             context=lambda: next((b.text for b in reversed(bars) if not b.text.strip().startswith("~")), ""))
         comp.content.controls.insert(0, secs)
         return ft.Column([top, lst, comp], spacing=0, expand=True)
 
@@ -1715,7 +1735,7 @@ async def main(page: ft.Page):
         if screen == "lesson":
             app.lesson, app.tab = int(tab or 0), 0
         if screen == "song":
-            app.rhyme_kind = "consonante"
+            app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
 
 

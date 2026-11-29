@@ -58,6 +58,19 @@ LESSONS = [
         "tool": "rima",
     },
     {
+        "id": "cercana",
+        "title": "Rima cercana y de frase",
+        "subtitle": "Cuando casi rima (y suena igual de bien)",
+        "body": [
+            "La rima cercana usa consonantes que suenan parecido: m/n, b/p/d/t/g/c, r/l… Coinciden las vocales y casi todo el resto.",
+            "Es muy usada en rap porque da libertad sin perder el golpe: el oído la escucha como rima.",
+            "La rima de frase busca dos palabras que juntas repiten las vocales y el acento del final de tu barra. Es la forma más fácil de armar multisilábicas.",
+            "En la app: elige «Cercana» o «Frase» en Rimas. Con «Rimar con» puedes elegir otra palabra de la barra, no solo la última.",
+        ],
+        "examples": ["mi ca*mino* / un ca*riño*", "la calle de *noche* / el *hombre*", "dame la *calma* / las *armas*"],
+        "tool": "rima",
+    },
+    {
         "id": "interna",
         "title": "Rima interna",
         "subtitle": "Rimas dentro de la misma barra",

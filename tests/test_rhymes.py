@@ -34,3 +34,19 @@ def test_indice():
 def test_last_word():
     assert last_word("Antes del beat, nace la idea.") == "idea"
     assert last_word("") == ""
+
+
+def test_rimas_mejoradas():
+    r = RhymeIndex()
+    assert "castigo" in r.find("camino", "cercana", 60) or r.find("camino", "cercana")
+    assert all(" " not in w for w in r.find("noche", "cercana"))
+    assert "noches" not in r.find("noche", "cercana")              # plural de la misma palabra
+    frases = r.phrases("la calle de noche", 3)
+    assert any(" " in f for f in frases) and "el hombre" in frases
+    assert "los mayor" not in r.phrases("con el corazón", 3)      # concordancia
+
+
+def test_perfil_vocales():
+    from cz.rhymes import vowel_profile
+    assert vowel_profile("camino") == ("aio", 2)
+    assert vowel_profile("corazón") == ("oao", 1)

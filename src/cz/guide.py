@@ -136,6 +136,20 @@ LESSONS = [
         "tool": "metrica",
     },
     {
+        "id": "marcas",
+        "title": "Marcas en tu letra",
+        "subtitle": "Énfasis, pausas, bombo y caja",
+        "body": [
+            "Al editar una barra (o con «Marcas» al escribir) tienes botones para marcar cómo se rapea. Selecciona una palabra y toca el botón.",
+            "B = énfasis (la palabra que golpeas más fuerte). S = subrayado. T = tachado (ideas que descartas sin borrarlas). R = resaltado.",
+            "/ = pausa corta o respiro. // = silencio más largo.",
+            "El botón del punto rojo marca el bombo (kick) y el del rombo amarillo la caja (snare): ponlos justo antes de la sílaba que cae en ese golpe. Así ves dónde encaja tu flow con el beat.",
+            "Las marcas no cuentan como sílabas ni cambian las rimas, y en el teleprompter se ven mientras grabas.",
+        ],
+        "examples": ["Camino *solo* / por la ●calle de ◆noche", "_Antes del beat_ // nace la =idea=", "~esta barra no va~"],
+        "tool": None,
+    },
+    {
         "id": "flow",
         "title": "Flow y punchline",
         "subtitle": "Cómo suena lo que escribes",

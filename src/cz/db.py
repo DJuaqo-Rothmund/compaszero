@@ -343,7 +343,8 @@ class Notebook:
             if b.section != current:
                 current = b.section
                 out += ["", f"[{current or 'Sin sección'}]"]
-            out.append(b.text)
+            from cz.markup import plain
+            out.append(plain(b.text))
         return "\n".join(out).strip() + "\n"
 
     # copia de seguridad (todo el cuaderno en JSON; los audios no se incluyen)

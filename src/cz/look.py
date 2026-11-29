@@ -37,6 +37,7 @@ FONTS = {
     "PoppinsBold": "fonts/Poppins-Bold.ttf",
     "Mono": "fonts/JetBrainsMono.ttf",
     "Marker": "fonts/PermanentMarker-Regular.ttf",
+    "Hand": "fonts/IndieFlower-Regular.ttf",
 }
 
 ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")

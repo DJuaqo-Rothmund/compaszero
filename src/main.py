@@ -13,7 +13,7 @@ import flet as ft
 import flet_audio as fa
 import flet_audio_recorder as far
 
-from cz import beats, discover, guide, inspiration
+from cz import beats, discover, guide, inspiration, markup
 from cz.db import SECTIONS, STATUSES, Notebook
 from cz.look import ACCENTS, FONTS, REC, TEXTURES, THEMES, Look
 from cz.rhymes import TYPES, RhymeIndex, last_word, stress_info
@@ -419,7 +419,7 @@ class App:
             max_lines=6 if multiline else 1, autofocus=autofocus, border_radius=16, filled=True,
             fill_color=W(.9, L.surface2), border_color=L.line, focused_border_color=L.accent,
             cursor_color=L.accent, label_style=ft.TextStyle(color=L.muted),
-            text_style=ft.TextStyle(font_family="Mono" if mono else "Poppins", size=15, color=L.text),
+            text_style=ft.TextStyle(font_family="Hand" if mono else "Poppins", size=18 if mono else 15, color=L.text),
             capitalization=ft.TextCapitalization.SENTENCES, autocorrect=True, enable_suggestions=True)
 
     def dialog(self, title, content, actions):
@@ -441,31 +441,127 @@ class App:
         self.page.show_dialog(bs)
         return bs
 
-    def spans(self, text, color=None):
-        """Texto de una barra con la palabra final coloreada por rima y las dudosas subrayadas."""
+    def ending_index(self, word):
+        """Índice donde empieza la terminación que rima (vocal tónica)."""
+        info = stress_info(word)
+        return info[0] if info else 0
+
+    def rich(self, text, color=None, base_color=None):
+        """Barra con marcas (énfasis, subrayado, tachado, resaltado, pausas, bombo, caja),
+        la terminación que rima destacada y las palabras dudosas subrayadas."""
         L = self.L
-        tokens = re.split(r"([^\W\d_]+)", text)
-        last = max((i for i in range(1, len(tokens), 2)), default=None)
-        out = []
-        for i, t in enumerate(tokens):
-            if not t:
-                continue
-            if i % 2 == 0:
-                out.append(ft.TextSpan(t))
-            elif i == last and color:
-                out.append(ft.TextSpan(t, style=ft.TextStyle(color=color, weight=ft.FontWeight.BOLD)))
-            elif not self.speller.known(t):
-                out.append(ft.TextSpan(t, style=ft.TextStyle(color="#FF8A80", decoration=ft.TextDecoration.UNDERLINE,
-                                                            decoration_color="#FF8A80")))
-            else:
-                out.append(ft.TextSpan(t))
-        return out
+        chars = markup.parse(text)
+        plain = "".join(c for c, _ in chars)
+        extra = [set() for _ in chars]
+        # palabras: rima de la última y ortografía
+        words_ = [(m.start(), m.end()) for m in re.finditer(r"[^\W\d_]+", plain)]
+        if words_ and color:
+            ws, we = words_[-1]
+            k = self.ending_index(plain[ws:we])
+            for i in range(ws + k, we):
+                extra[i].add("rhyme")
+        for ws, we in words_:
+            if not self.speller.known(plain[ws:we]):
+                for i in range(ws, we):
+                    extra[i].add("typo")
+        spans, run, cur = [], "", None
+        for (ch, st), ex in zip(chars, extra):
+            key = frozenset(st | ex)
+            if key != cur and run:
+                spans.append(self._span(run, cur, color, base_color))
+                run = ""
+            cur = key
+            run += ch
+        if run:
+            spans.append(self._span(run, cur, color, base_color))
+        return spans
+
+    def _span(self, text, styles, rhyme_color, base_color):
+        L = self.L
+        st = styles or set()
+        kw = {}
+        deco = []
+        if "kick" in st:
+            return ft.TextSpan(text, ft.TextStyle(color=REC, font_family="Mono", size=17))
+        if "snare" in st:
+            return ft.TextSpan(text, ft.TextStyle(color="#F5A623", font_family="Mono", size=17))
+        if "pause" in st:
+            return ft.TextSpan(text, ft.TextStyle(color=L.muted, weight=ft.FontWeight.BOLD))
+        if "emph" in st:
+            kw.update(color=L.accent, weight=ft.FontWeight.BOLD)
+        if "rhyme" in st and rhyme_color:
+            kw.update(color=rhyme_color, weight=ft.FontWeight.BOLD)
+        if "under" in st:
+            deco.append(ft.TextDecoration.UNDERLINE)
+        if "strike" in st:
+            deco.append(ft.TextDecoration.LINE_THROUGH)
+            kw.setdefault("color", L.muted)
+        if "typo" in st and "under" not in st:
+            deco.append(ft.TextDecoration.UNDERLINE)
+            kw.update(decoration_color="#FF8A80", decoration_style=ft.TextDecorationStyle.DOTTED)
+        if "hi" in st:
+            kw["bgcolor"] = W(.35, L.accent)
+        if deco:
+            kw["decoration"] = deco[0] if len(deco) == 1 else ft.TextDecoration.UNDERLINE
+            if len(deco) > 1:  # subrayado + tachado: se privilegia el tachado
+                kw["decoration"] = ft.TextDecoration.LINE_THROUGH
+        if base_color and "color" not in kw:
+            kw["color"] = base_color
+        return ft.TextSpan(text, ft.TextStyle(**kw) if kw else None)
+
+    def rhyme_word(self, w, on_click=None, size=15):
+        """Palabra sugerida con su terminación (desde la vocal tónica) destacada."""
+        L = self.L
+        k = self.ending_index(w)
+        t = ft.Text(spans=[ft.TextSpan(w[:k], ft.TextStyle(color=L.muted)),
+                           ft.TextSpan(w[k:], ft.TextStyle(color=L.accent, weight=ft.FontWeight.BOLD))],
+                    font_family="Hand", size=size)
+        return ft.Container(t, padding=ft.Padding.symmetric(vertical=4, horizontal=12), border_radius=12,
+                            bgcolor=W(.9, L.surface2), on_click=on_click, ink=on_click is not None)
+
+    def mark_toolbar(self, field):
+        """Botones para marcar el texto: actúan sobre lo seleccionado o la palabra bajo el cursor."""
+        L = self.L
+        sel = {"a": None, "b": None}
+
+        def track(e):
+            try:
+                sel["a"], sel["b"] = sorted((e.selection.base_offset, e.selection.extent_offset))
+            except Exception:
+                pass
+        field.on_selection_change = track
+
+        def apply(kind, val):
+            t = field.value or ""
+            a = sel["a"] if sel["a"] is not None else len(t)
+            b = sel["b"] if sel["b"] is not None else len(t)
+            field.value = markup.wrap(t, a, b, val) if kind == "wrap" else markup.insert(t, a, val)
+            sel["a"] = sel["b"] = None
+            field.update()
+            if field.on_change:
+                field.on_change(None)
+
+        def btn(label, kind, val, tip, style=None):
+            return ft.Container(ft.Text(spans=[ft.TextSpan(label, style)], size=15, color=L.text, font_family="PoppinsSemi"),
+                                padding=ft.Padding.symmetric(vertical=4, horizontal=10), border_radius=10,
+                                bgcolor=W(.9, L.surface2), border=ft.Border.all(1, L.line), ink=True, tooltip=tip,
+                                on_click=lambda e: apply(kind, val))
+        return ft.Row([
+            btn("B", "wrap", "*", "Énfasis", ft.TextStyle(weight=ft.FontWeight.BOLD, color=L.accent)),
+            btn("S", "wrap", "_", "Subrayar", ft.TextStyle(decoration=ft.TextDecoration.UNDERLINE)),
+            btn("T", "wrap", "~", "Tachar", ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH)),
+            btn("R", "wrap", "=", "Resaltar", ft.TextStyle(bgcolor=W(.35, L.accent))),
+            btn("/", "insert", " / ", "Pausa"),
+            btn("//", "insert", " // ", "Silencio"),
+            btn("●", "insert", markup.KICK, "Bombo", ft.TextStyle(color=REC, font_family="Mono")),
+            btn("◆", "insert", markup.SNARE, "Caja", ft.TextStyle(color="#F5A623", font_family="Mono")),
+        ], spacing=6, scroll=ft.ScrollMode.AUTO)
 
     def bar_row(self, bar, on_pick, color=None):
         L = self.L
         n = count_line_sung(bar.text)
         return ft.Container(ft.Row([
-            ft.Text(spans=self.spans(bar.text, color), font_family="Mono", size=15, color=L.text, expand=True),
+            ft.Text(spans=self.rich(bar.text, color), font_family="Hand", size=18, color=L.text, expand=True),
             ft.Container(self.txt(str(n), 11, L.muted, "Mono"), padding=ft.Padding.symmetric(vertical=3, horizontal=9), border_radius=10,
                          bgcolor=W(.9, L.surface2))], vertical_alignment=ft.CrossAxisAlignment.CENTER),
             padding=ft.Padding.symmetric(vertical=12, horizontal=14), border_radius=16, bgcolor=W(.9, L.surface),
@@ -495,7 +591,7 @@ class App:
         field = ft.TextField(
             hint_text=hint, expand=True, border_radius=22, filled=True, fill_color=W(.95, L.surface2),
             border_color=L.line, focused_border_color=L.accent, cursor_color=L.accent,
-            text_style=ft.TextStyle(font_family="Mono", size=15, color=L.text), hint_style=ft.TextStyle(color=L.muted),
+            text_style=ft.TextStyle(font_family="Hand", size=18, color=L.text), hint_style=ft.TextStyle(color=L.muted),
             content_padding=ft.Padding.symmetric(vertical=12, horizontal=16), capitalization=ft.TextCapitalization.SENTENCES,
             autocorrect=True, enable_suggestions=True, shift_enter=True)
 
@@ -512,9 +608,7 @@ class App:
                 words_ = self.rhymes.find(target, self.rhyme_kind, 40) if target else []
                 title.value = (f"{TYPES[self.rhyme_kind]} con «{target}»" if words_ else
                                (f"Sin rimas para «{target}»" if target else "Escribe una palabra para ver rimas"))
-                suggest.controls = [ft.Container(self.txt(w, 13, L.text, "Mono"), padding=ft.Padding.symmetric(vertical=6, horizontal=12),
-                                                 border_radius=12, bgcolor=W(.9, L.surface2), on_click=lambda e, w=w: insert(w),
-                                                 ink=True) for w in words_]
+                suggest.controls = [self.rhyme_word(w, lambda e, w=w: insert(w)) for w in words_]
             safe_update(count, rhyme_box)
 
         def submit(e=None):
@@ -546,10 +640,17 @@ class App:
         field.on_change = refresh
         field.on_submit = submit
         kinds = ft.Row(kind_chips(), spacing=6, scroll=ft.ScrollMode.AUTO)
+        marks = ft.Container(self.mark_toolbar(field), visible=getattr(self, "show_marks", False))
+
+        def toggle_marks(e):
+            self.show_marks = not getattr(self, "show_marks", False)
+            marks.visible = self.show_marks
+            marks.update()
+        kinds.controls.append(self.chip("Marcas", False, toggle_marks, small=True))
         refresh()
         send = self.round_btn("enviar", submit, 50)
         voice = self.icon_btn("voz", dictate, 26)
-        return ft.Container(ft.Column([kinds, rhyme_box, ft.Row([field, voice, send], spacing=4,
+        return ft.Container(ft.Column([kinds, rhyme_box, marks, ft.Row([field, voice, send], spacing=4,
                                                                  vertical_alignment=ft.CrossAxisAlignment.CENTER), count],
                                       spacing=6),
                             padding=ft.Padding.only(left=14, top=10, right=10, bottom=10), bgcolor=W(.97, L.surface),
@@ -583,7 +684,7 @@ class App:
             if syn:
                 panel.controls.append(self.txt(f"Sinónimos de «{w}»", 12, L.muted))
             opts += syn[:18]
-            panel.controls.append(ft.Row([ft.Container(self.txt(o, 13, L.text, "Mono"), padding=ft.Padding.symmetric(vertical=5, horizontal=11),
+            panel.controls.append(ft.Row([ft.Container(self.txt(o, 15, L.text, "Hand"), padding=ft.Padding.symmetric(vertical=5, horizontal=11),
                                                        border_radius=12, bgcolor=W(.9, L.surface2), ink=True,
                                                        on_click=lambda e, o=o: replace(w, o)) for o in opts],
                                          wrap=True, spacing=6, run_spacing=6))
@@ -624,7 +725,8 @@ class App:
         actions = ft.Row([ft.TextButton(content=self.txt("Borrar", 14, REC, "PoppinsSemi"), on_click=close_then(lambda v: on_delete())),
                           ft.Container(expand=True),
                           self.button("Guardar", close_then(on_save), height=42)])
-        content = ft.Column([self.txt(title, 19, font="PoppinsSemi"), f, info, tools] + (extra(f) if extra else []) + [actions],
+        content = ft.Column([self.txt(title, 19, font="PoppinsSemi"), self.mark_toolbar(f), f, info, tools] +
+                            (extra(f) if extra else []) + [actions],
                             spacing=12, tight=True)
         holder["s"] = self.sheet(content)
 
@@ -936,7 +1038,7 @@ class App:
         c = discover.credits_for(self.fs_beat) if self.fs_beat else None
         credit = self.txt(f"«{c['title']}» de {c['artist']} · {discover.license_label(c['license'])}" if c else "", 11, L.muted)
         self.fs_lines = ft.ListView(spacing=6, expand=True, auto_scroll=True, padding=ft.Padding.symmetric(vertical=6, horizontal=18))
-        self.fs_partial = self.txt("", 15, L.muted, "Mono", italic=True)
+        self.fs_partial = self.txt("", 18, L.muted, "Hand", italic=True)
         self.fs_word = ft.Text("", size=30, font_family="Marker", color=L.accent)
         self.fs_clock = self.txt("Toca para empezar", 14, L.muted, "PoppinsMedium")
         self.fs_dot = ft.Container(width=52, height=52, border_radius=52, bgcolor=REC,
@@ -991,7 +1093,7 @@ class App:
             t = time.monotonic() - self.fs_t0
             self.nb.add_line(self.session_id, t, text)
             self.fs_lines.controls.append(ft.Text(spans=[ft.TextSpan(fmt_time(t) + "  ", ft.TextStyle(color=self.L.muted)),
-                                                         ft.TextSpan(text)], font_family="Mono", size=15, color=self.L.text))
+                                                         ft.TextSpan(text)], font_family="Hand", size=18, color=self.L.text))
             self.fs_partial.value = ""
         else:
             self.fs_partial.value = text
@@ -1176,7 +1278,8 @@ class App:
             if b.section != current:
                 current = b.section
                 items.append(self.marker(current or "", 18))
-            t = ft.Text(b.text, size=24, font_family="Mono", color=L.muted, animate_opacity=200)
+            t = ft.Text(spans=self.rich(b.text), size=28, font_family="Hand", color=L.text, opacity=.45,
+                        animate_opacity=200)
             self.p_rows.append(t)
             items.append(t)
         items.append(ft.Container(height=300))
@@ -1214,8 +1317,7 @@ class App:
             if n % 4 == 0:
                 self.p_line += 1
                 for i, r in enumerate(self.p_rows):
-                    r.color = self.L.text if i == self.p_line else self.L.muted
-                    r.weight = ft.FontWeight.BOLD if i == self.p_line else None
+                    r.opacity = 1 if i == self.p_line else .45
                 if self.p_line < len(self.p_rows):
                     self.p_status.value = f"Barra {self.p_line + 1} de {len(self.p_rows)}" + ("  ·  REC" if self.p_recording else "")
                     await self.p_list.scroll_to(offset=max(0, self.p_line * 52 - 80), duration=300)
@@ -1408,9 +1510,8 @@ class App:
 
     def example_line(self, ex):
         L = self.L
-        spans = [ft.TextSpan(t, ft.TextStyle(color=L.accent, weight=ft.FontWeight.BOLD) if hi else None)
-                 for t, hi in guide.parts(ex)]
-        return ft.Container(ft.Text(spans=spans, font_family="Mono", size=15, color=L.text),
+        spans = self.rich(ex)
+        return ft.Container(ft.Text(spans=spans, font_family="Hand", size=18, color=L.text),
                             padding=ft.Padding.symmetric(vertical=10, horizontal=14), border_radius=14,
                             bgcolor=W(.9, L.surface2), border=ft.Border.all(1, W(.6, L.line)))
 
@@ -1459,8 +1560,7 @@ class App:
                     found = self.rhymes.find(w, k, 14)
                     out.controls.append(ft.Column([
                         self.txt(name, 13, L.accent, "PoppinsSemi"),
-                        ft.Row([ft.Container(self.txt(x, 13, L.text, "Mono"), padding=ft.Padding.symmetric(vertical=4, horizontal=10),
-                                             border_radius=10, bgcolor=W(.9, L.surface2)) for x in found] or
+                        ft.Row([self.rhyme_word(x) for x in found] or
                                [self.txt("sin resultados", 12, L.muted)], wrap=True, spacing=6, run_spacing=6)], spacing=4))
             safe_update(out)
         f.on_change = run
@@ -1598,9 +1698,9 @@ async def main(page: ft.Page):
         nb = app.nb
         if not nb.songs():
             sid = nb.create_song("Calle de noche")
-            for t, sec in [("Camino solo por la calle de noche", "Verso"), ("Con el corazon latiendo en un coche", "Verso"),
+            for t, sec in [("Camino *solo* / por la ●calle de ◆noche", "Verso"), ("Con el corazon latiendo en un coche", "Verso"),
                            ("Las luces del barrio me cuentan la historia", "Verso"), ("Y cada esquina guarda una memoria", "Verso"),
-                           ("Antes del beat nace la idea", "Coro")]:
+                           ("_Antes del beat_ // nace la =idea=", "Coro"), ("~esta barra no va~", "Coro")]:
                 nb.add_bar(t, sid, sec)
             nb.set_song(sid, status="En progreso", tags="#barrio #noche", beat=beats.list_beats(app.data_dir)[0][1])
             nb.add_bar("Una idea suelta que rima con la luna")

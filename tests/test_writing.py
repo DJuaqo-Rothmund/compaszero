@@ -31,3 +31,16 @@ def test_acento_y_sinalefa():
     i, _, w = stress_info("camino")
     assert w[i] == "i"
     assert sinalefas("nace la idea") == [("nace", False), ("la", True), ("idea", False)]
+
+
+def test_marcas():
+    from cz.markup import parse, plain, wrap, insert
+    from cz.syllables import count_line
+    t = "Camino *solo* / por la ●calle de ◆noche"
+    assert plain(t) == "Camino solo por la calle de noche"
+    assert count_line(t) == count_line(plain(t))
+    styles = {c: s for c, s in parse(t)}
+    assert "emph" in styles["s"] and "kick" in styles["●"] and "pause" in styles["/"]
+    assert wrap("hola mundo", 5, 10, "_") == "hola _mundo_"
+    assert wrap("hola mundo", 2, 2, "*") == "*hola* mundo"
+    assert insert("ab", 1, "/") == "a/b"

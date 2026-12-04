@@ -73,6 +73,9 @@ def default_path() -> str:
     return os.path.join(base, "cuaderno.db")
 
 
+PRIVATE_SETTINGS = {"gemini_api_key"}  # nunca salen del teléfono
+
+
 class Notebook:
     def __init__(self, path: str | None = None):
         self.conn = sqlite3.connect(path or default_path(), check_same_thread=False)
@@ -354,6 +357,7 @@ class Notebook:
             names = [c[0] for c in cur.description]
             return [dict(zip(names, r)) for r in cur]
         data = {t: rows(f"SELECT * FROM {t}") for t in ("song", "bar", "freestyle", "freestyle_line", "version", "word", "setting")}
+        data["setting"] = [r for r in data["setting"] if r["key"] not in PRIVATE_SETTINGS]
         data["app"], data["format"] = "CompásZero", 1
         return json.dumps(data, ensure_ascii=False)
 

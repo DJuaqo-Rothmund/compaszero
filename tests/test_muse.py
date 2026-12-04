@@ -1,0 +1,45 @@
+import json
+
+from cz import muse as M
+from cz.db import Notebook
+from cz.rhymes import RhymeIndex
+
+
+def test_rank_models():
+    r = M.Muse.rank_models(["models/gemini-2.5-flash", "models/gemini-3.5-flash-preview-05", "models/gemini-3.5-flash",
+                            "models/gemini-2.5-pro", "models/gemini-2.5-flash-lite", "models/gemini-2.5-flash-image",
+                            "models/embedding-001"])
+    assert r["flash"][0] == "gemini-3.5-flash" and r["pro"] == ["gemini-2.5-pro"]
+    assert r["lite"] == ["gemini-2.5-flash-lite"]
+
+
+def test_parse():
+    assert M.Muse.parse('Aquí van:\n1. «Camino solo»\n- por la calle\n\n') == ["Camino solo", "por la calle"]
+
+
+def test_tool_loop(monkeypatch):
+    m = M.Muse(RhymeIndex())
+    m.models = {"flash": ["f"], "pro": ["p"], "lite": ["l"]}
+    calls = []
+
+    def fake(key, path, body=None, timeout=60):
+        calls.append((path, body))
+        if path.startswith("models/p"):
+            raise M.MuseError("429|quota")
+        if len(body["contents"]) == 1:
+            return {"candidates": [{"content": {"role": "model", "parts": [
+                {"functionCall": {"name": "contar_silabas", "args": {"barras": ["nace la idea"]}}}]}}]}
+        resp = body["contents"][-1]["parts"][0]["functionResponse"]["response"]
+        assert resp["conteo"][0]["al_rapear"] == 5
+        return {"candidates": [{"content": {"parts": [{"text": "barra uno\nbarra dos"}]}}]}
+    monkeypatch.setattr(m, "_call", fake)
+    lines, model = m.generate("k", "x", "pro")
+    assert lines == ["barra uno", "barra dos"] and model == "f"
+
+
+def test_key_not_in_backup(tmp_path):
+    nb = Notebook(str(tmp_path / "a.db"))
+    nb.set_setting("gemini_api_key", "secreto")
+    nb.set_setting("theme", "Papel")
+    out = nb.export_json()
+    assert "secreto" not in out and "Papel" in out

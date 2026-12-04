@@ -14,6 +14,7 @@ import flet_audio as fa
 import flet_audio_recorder as far
 
 from cz import beats, discover, guide, inspiration, markup
+from cz.muse import MODES, Muse
 from cz.db import SECTIONS, STATUSES, Notebook
 from cz.look import ACCENTS, FONTS, REC, TEXTURES, THEMES, Look
 from cz.rhymes import KINDS, TYPES, RhymeIndex, last_word, stress_info
@@ -91,6 +92,7 @@ class App:
         self.data_dir = data
         self.nb = Notebook(os.path.join(data, "cuaderno.db"))
         self.rhymes = RhymeIndex()
+        self.muse = Muse(self.rhymes)
         self.speller = Speller(personal=self.nb.personal_words())
         self.thesaurus = Thesaurus()
         g = self.nb.get_setting
@@ -786,6 +788,7 @@ class App:
         title = ft.Container(self.txt(song.title, 20, font="PoppinsSemi", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                              expand=True, on_click=lambda e: self.rename(song))
         top = ft.Container(ft.Row([self.icon_btn("back", lambda e: self.go("home")), title,
+                                   self.muse_icon(lambda e: self.muse_sheet(song)),
                                    self.icon_btn("mas", lambda e: self.song_menu(song))],
                                   vertical_alignment=ft.CrossAxisAlignment.CENTER), padding=ft.Padding.only(left=6, top=4, right=6, bottom=2))
         bars = self.nb.bars(song.id)
@@ -1643,6 +1646,116 @@ class App:
         discover.quota("Openverse", "", ov_done)
         discover.quota("Jamendo", self.nb.get_setting("jamendo_client_id"), jm_done)
 
+    # ================= Musa (IA) =================
+    MUSE_GRADIENT = ["#FFE27A", "#FF7AD9", "#7AE7FF"]
+
+    def muse_icon(self, on_click, size=26):
+        """Destello de la IA: brillo con degradado que late y gira un poco, con halo."""
+        icon = ft.ShaderMask(content=ft.Icon(ft.Icons.AUTO_AWESOME, size=size, color="#FFFFFF"),
+                             shader=ft.LinearGradient(colors=self.MUSE_GRADIENT, begin=ft.Alignment.TOP_LEFT,
+                                                      end=ft.Alignment.BOTTOM_RIGHT),
+                             blend_mode=ft.BlendMode.SRC_IN)
+        glow = ft.Container(icon, padding=10, border_radius=40, on_click=on_click, ink=True, tooltip="Musa (IA)",
+                            scale=1.0, rotate=0, animate_scale=ft.Animation(900, ft.AnimationCurve.EASE_IN_OUT),
+                            animate_rotation=ft.Animation(900, ft.AnimationCurve.EASE_IN_OUT),
+                            animate=ft.Animation(900, ft.AnimationCurve.EASE_IN_OUT),
+                            shadow=ft.BoxShadow(blur_radius=8, spread_radius=-6, color=W(.0, "#FFB8E8")))
+
+        async def pulse():
+            on = False
+            await asyncio.sleep(.3)
+            while True:
+                try:
+                    if glow.page is None:
+                        break
+                except RuntimeError:
+                    break
+                on = not on
+                glow.scale = 1.18 if on else .94
+                glow.rotate = .18 if on else -.06
+                glow.shadow = ft.BoxShadow(blur_radius=22 if on else 8, spread_radius=-4 if on else -8,
+                                           color=W(.75 if on else .25, "#FF9BE3"))
+                safe_update(glow)
+                await asyncio.sleep(.9 if on else 1.3)
+        self.page.run_task(pulse)
+        return glow
+
+    def muse_sheet(self, song):
+        L = self.L
+        bars = [markup.plain(b.text) for b in self.nb.bars(song.id) if not b.text.strip().startswith("~")]
+        st = {"mode": "seguir" if bars else "ideas", "busy": False}
+        focus = self.field("Barra elegida", bars[-1] if bars else "")
+        theme = self.field("Tema", song.tags or song.title)
+        extra = self.field("Indicaciones (opcional)", hint="Ej.: más oscuro, que rime en a-o, doble sentido con «calle»")
+        modes = ft.Row(spacing=6, wrap=True, run_spacing=6)
+        status = self.txt("", 12, L.muted)
+        results = ft.Column(spacing=8)
+        ring = ft.ProgressRing(width=18, height=18, stroke_width=2, color=L.accent, visible=False)
+
+        def draw_modes():
+            modes.controls = [self.chip(MODES[k][0], st["mode"] == k, lambda e, k=k: set_mode(k), small=True) for k in MODES]
+            focus.visible = st["mode"] in ("multi", "interna")
+            theme.visible = st["mode"] == "ideas"
+
+        def set_mode(k):
+            st["mode"] = k
+            draw_modes()
+            safe_update(modes, focus, theme)
+
+        def result_card(line):
+            def add(e):
+                self.nb.add_bar(line, song.id, self.section)
+                btn_add.disabled = True
+                self.snack("Barra agregada")
+                safe_update(btn_add)
+                self.render()
+
+            def idea(e):
+                self.nb.add_bar(line)
+                btn_idea.disabled = True
+                self.snack("Guardada en Ideas")
+                safe_update(btn_idea)
+            btn_add = ft.TextButton(content=self.txt(f"+ a {self.section}", 12, L.accent, "PoppinsSemi"), on_click=add)
+            btn_idea = ft.TextButton(content=self.txt("Idea", 12, L.muted, "PoppinsSemi"), on_click=idea)
+            return self.card(ft.Column([self.rich(line), ft.Row([
+                self.txt(f"{count_line_sung(line)} al rapear", 11, L.muted), ft.Container(expand=True), btn_idea, btn_add],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)], spacing=2), padding=12)
+
+        def run(tier):
+            key = self.nb.get_setting("gemini_api_key")
+            if not key:
+                status.value = "Falta tu clave gratis de Gemini: Ajustes › Clave de Gemini (aistudio.google.com)."
+                return safe_update(status)
+            if st["busy"]:
+                return
+            st["busy"] = True
+            ring.visible = True
+            status.value = "Musa está escribiendo…" if tier == "flash" else "Puliendo con Gemini Pro…"
+            safe_update(ring, status)
+            text = self.muse.prompt(st["mode"], bars, focus.value if focus.visible else "",
+                                    theme.value if theme.visible else "", 4, (extra.value or "").strip())
+            self.nb.count_request("Gemini")
+
+            def done(lines, model, err):
+                st["busy"] = False
+                ring.visible = False
+                if err:
+                    status.value = err
+                else:
+                    status.value = f"Propuestas de {model}. Tócalas para sumarlas a tu letra; la letra es tuya."
+                    results.controls = [result_card(l) for l in lines[:8]] + results.controls[:8]
+                safe_update(ring, status, results)
+            self.muse.generate_async(key, text, tier, done)
+        draw_modes()
+        self.sheet(ft.Column([
+            ft.Row([self.muse_icon(None, 30), self.txt("Musa", 20, font="PoppinsSemi"),
+                    self.txt("IA para escribir", 12, L.muted)], spacing=6,
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            modes, focus, theme, extra,
+            ft.Row([self.button("Generar", lambda e: run("flash"), expand=True, height=44),
+                    self.button("Pulir con Pro", lambda e: run("pro"), primary=False, expand=True, height=44)], spacing=8),
+            ft.Row([ring, ft.Container(status, expand=True)], spacing=8), results], spacing=12, tight=True))
+
     # ================= ajustes =================
     def open_settings(self):
         L = self.L
@@ -1658,6 +1771,11 @@ class App:
             self.page.pop_dialog()
             self.render()
             self.open_settings()
+        gkey = self.field("Clave de Gemini (para Musa, la IA)", self.nb.get_setting("gemini_api_key"),
+                          hint="Gratis en aistudio.google.com › Get API key")
+        gkey.password, gkey.can_reveal_password, gkey.autocorrect, gkey.enable_suggestions = True, True, False, False
+        gkey.capitalization = ft.TextCapitalization.NONE
+        gkey.on_change = lambda e: self.nb.set_setting("gemini_api_key", (gkey.value or "").strip())
         jid = self.field("Client ID de Jamendo (para Descubrir bases)", self.nb.get_setting("jamendo_client_id"))
         jid.on_change = lambda e: self.nb.set_setting("jamendo_client_id", (jid.value or "").strip())
 
@@ -1691,6 +1809,10 @@ class App:
             chooser("Tema", list(THEMES), L.theme, "theme"),
             chooser("Color de botones y destacados", list(ACCENTS), L.accent_name, "accent"),
             chooser("Fondo", TEXTURES, L.texture, "texture"),
+            gkey,
+            self.txt(f"Musa hoy: {self.nb.requests_used('Gemini')[0]} pedidos. La clave queda solo en este teléfono "
+                     "(no va en la copia). En el plan gratis Google puede usar lo que envías para mejorar sus modelos.",
+                     11, L.muted),
             jid,
             self.button("Ver consultas que me quedan hoy", lambda e: self.check_quota(), primary=False, height=44),
             ft.Row([self.button("Guardar copia", export, primary=False, expand=True, height=44),
@@ -1731,12 +1853,16 @@ async def main(page: ft.Page):
         app.song_id = nb.songs()[0].id
         app.session_id = nb.sessions()[0].id
         screen, _, tab = demo.partition(":")
-        app.screen, app.tab = screen, int(tab or 0)
+        app.screen, app.tab = screen, int(tab) if tab.isdigit() else 0
         if screen == "lesson":
             app.lesson, app.tab = int(tab or 0), 0
         if screen == "song":
             app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
+    if demo == "song:muse":
+        app.screen = "song"
+        app.render()
+        app.muse_sheet(app.nb.song(app.song_id))
 
 
 if __name__ == "__main__":

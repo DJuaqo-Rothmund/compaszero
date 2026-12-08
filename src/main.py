@@ -403,8 +403,14 @@ class App:
         def set_mode(m):
             self.ideas_mode = m
             self.render()
-        tabs = ft.Container(ft.Row([self.chip(f"Barras y versos · {len(armadas)}", mode == "armada", lambda e: set_mode("armada"), icon="versos"),
-                                    self.chip(f"Al aire · {len(sueltas)}", mode == "suelta", lambda e: set_mode("suelta"), icon="aire")],
+
+        def tab_icon(icon, m, tip):
+            sel = mode == m
+            return ft.Container(ft.Image(src=L.icon_on_accent(icon) if sel else L.icon(icon), width=30, height=30),
+                                width=64, height=46, border_radius=23, alignment=ft.Alignment.CENTER, tooltip=tip,
+                                bgcolor=L.accent if sel else W(.85, L.surface), border=ft.Border.all(1, L.accent if sel else L.line),
+                                on_click=lambda e: set_mode(m), ink=True, animate=ft.Animation(180, ft.AnimationCurve.EASE_OUT))
+        tabs = ft.Container(ft.Row([tab_icon("versos", "armada", "Barras y versos"), tab_icon("aire", "suelta", "Al aire")],
                                    spacing=8, alignment=ft.MainAxisAlignment.CENTER),
                             padding=ft.Padding.only(top=6, bottom=2))
         if mode == "suelta":

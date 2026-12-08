@@ -35,7 +35,7 @@ def convert(path, name, size=144, inset=0):
 
 
 NAMES = ["ideas", "ideas_cuaderno", "descargar", "canciones", "gear", "back", "voz", "plus", "stop", "play",
-         "enviar", "importar", "mas", "freestyle", "descubrir"]
+         "enviar", "importar", "mas", "freestyle", "descubrir", "aire", "versos"]
 for n in NAMES:
     convert(SRC / f"{n}.jpg", n)
 convert(SRC / "buscar.jpg", "buscar", inset=80)

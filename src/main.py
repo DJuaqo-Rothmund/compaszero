@@ -184,11 +184,15 @@ class App:
             border=None if primary else ft.Border.all(1, L.line),
             shadow=ft.BoxShadow(blur_radius=18, spread_radius=-4, color=W(.45, L.accent), offset=ft.Offset(0, 6)) if primary else None)
 
-    def chip(self, label, selected, on_click, small=False):
+    def chip(self, label, selected, on_click, small=False, icon=None):
         L = self.L
+        t = self.txt(label, 12 if small else 13, L.on_accent if selected else L.text,
+                     "PoppinsSemi" if selected else "PoppinsMedium")
+        if icon:
+            src = L.icon_on_accent(icon) if selected else L.icon(icon)
+            t = ft.Row([ft.Image(src=src, width=20, height=20), t], spacing=6, tight=True)
         return ft.Container(
-            self.txt(label, 12 if small else 13, L.on_accent if selected else L.text,
-                     "PoppinsSemi" if selected else "PoppinsMedium"),
+            t,
             padding=ft.Padding.symmetric(horizontal=14, vertical=7), border_radius=20, on_click=on_click, ink=True,
             bgcolor=L.accent if selected else W(.85, L.surface), border=ft.Border.all(1, L.accent if selected else L.line),
             animate=ft.Animation(180, ft.AnimationCurve.EASE_OUT))
@@ -399,8 +403,8 @@ class App:
         def set_mode(m):
             self.ideas_mode = m
             self.render()
-        tabs = ft.Container(ft.Row([self.chip(f"Barras y versos · {len(armadas)}", mode == "armada", lambda e: set_mode("armada")),
-                                    self.chip(f"Al aire · {len(sueltas)}", mode == "suelta", lambda e: set_mode("suelta"))],
+        tabs = ft.Container(ft.Row([self.chip(f"Barras y versos · {len(armadas)}", mode == "armada", lambda e: set_mode("armada"), icon="versos"),
+                                    self.chip(f"Al aire · {len(sueltas)}", mode == "suelta", lambda e: set_mode("suelta"), icon="aire")],
                                    spacing=8, alignment=ft.MainAxisAlignment.CENTER),
                             padding=ft.Padding.only(top=6, bottom=2))
         if mode == "suelta":
@@ -441,6 +445,7 @@ class App:
         fonts = ["Hand", "Hand", "Marker"]
         colors = [L.text, L.text, L.accent] + RHYME_COLORS[1:5]
         items, self.cloud_items = [], []
+        used = self.used_ideas()
         y = 14
         for i, b in enumerate(ideas):
             rng = _r.Random(b.id * 7919)
@@ -453,7 +458,9 @@ class App:
                 ft.Text(text, size=size, font_family=font, color=colors[rng.randrange(len(colors))],
                         text_align=ft.TextAlign.CENTER, opacity=rng.uniform(.75, 1)),
                 width=w, left=left, top=y + rng.uniform(-8, 10), rotate=rng.uniform(-.14, .14),
-                on_click=lambda e, b=b: self.idea_sheet(b), padding=6, border_radius=12,
+                on_click=lambda e, b=b: self.cloud_tap(b), padding=6, border_radius=12,
+                shadow=ft.BoxShadow(blur_radius=18, spread_radius=-4, color=W(.45, L.accent)) if b.id in used else None,
+                bgcolor=W(.08, L.accent) if b.id in used else None,
                 offset=ft.Offset(0, 0), animate_offset=ft.Animation(rng.randint(2200, 3600), ft.AnimationCurve.EASE_IN_OUT))
             t.data = rng.random() * 6.28
             items.append(t)
@@ -463,6 +470,131 @@ class App:
         stack = ft.Stack(items, height=y + 40, width=width)
         self.page.run_task(self.cloud_float)
         return ft.ListView([stack], padding=ft.Padding.symmetric(horizontal=12), expand=True)
+
+    # ---------- semilla: crear a partir de una idea suelta ----------
+    def used_ideas(self) -> set:
+        try:
+            return set(json.loads(self.nb.get_setting("used_ideas", "[]")))
+        except Exception:
+            return set()
+
+    def mark_used(self, *ids):
+        u = self.used_ideas() | set(ids)
+        self.nb.set_setting("used_ideas", json.dumps(sorted(u)))
+
+    def cloud_tap(self, bar):
+        first = getattr(self, "join_from", None)
+        if first and first.id != bar.id:
+            self.join_from = None
+            bid = self.nb.add_bar(f"{markup.plain(first.text)}\n{markup.plain(bar.text)}")
+            self.nb.set_idea_kind(bid, "armada")
+            self.mark_used(first.id, bar.id)
+            self.snack("Ideas juntadas: quedaron en «Barras y versos»")
+            return self.render()
+        self.join_from = None
+        self.seed_sheet(bar)
+
+    def seed_sheet(self, bar):
+        L = self.L
+        text = markup.plain(bar.text).strip()
+        nxt = self.field("Tu siguiente barra", hint="Toca una rima para empezar")
+        rhymes_row = ft.Row(spacing=6, wrap=True, run_spacing=6)
+        kind = {"k": "consonante"}
+        musa_box = ft.Column(spacing=6, visible=False)
+        musa_status = self.txt("", 12, L.muted, visible=False)
+
+        def save_verse(line):
+            bid = self.nb.add_bar(f"{text}\n{line.strip()}")
+            self.nb.set_idea_kind(bid, "armada")
+            self.mark_used(bar.id)
+            self.snack("Guardado en «Barras y versos»")
+
+        def draw_rhymes():
+            if kind["k"] == "frase":
+                ws = self.rhymes.phrases(text, 3, 24)
+            else:
+                lw = last_word(text)
+                ws = self.rhymes.find(lw, kind["k"], 30) if lw else []
+            rhymes_row.controls = [self.chip(k2, kind["k"] == k, lambda e, k=k: (kind.update(k=k), draw_rhymes(),
+                                                                                 safe_update(rhymes_row)), True)
+                                   for k, k2 in [("consonante", "Consonante"), ("asonante", "Asonante"),
+                                                 ("multi", "Multisilábica"), ("frase", "Frase")]] + \
+                                  [self.rhyme_word(w, lambda e, w=w: add_rhyme(w)) for w in ws] + \
+                                  ([] if ws else [self.txt("Sin rimas para esta frase", 12, L.muted)])
+
+        def add_rhyme(w):
+            nxt.value = ((nxt.value or "").rstrip() + " … " + w).strip(" …") if nxt.value else f"… {w}"
+            safe_update(nxt)
+
+        def save_next(e):
+            if (nxt.value or "").strip():
+                save_verse(nxt.value)
+                self.page.pop_dialog()
+                self.render()
+
+        def new_song(e):
+            self.page.pop_dialog()
+            sid = self.nb.create_song(text[:40].rstrip(" ,.") or "Nueva canción")
+            self.nb.add_bar(text, sid, "Verso")
+            self.mark_used(bar.id)
+            self.go("song", song_id=sid, section="Verso")
+
+        def musa(e):
+            key = self.nb.get_setting("gemini_api_key")
+            if not key:
+                musa_status.value, musa_status.visible = "Falta tu clave de Gemini en Ajustes.", True
+                return safe_update(musa_status)
+            musa_status.value, musa_status.visible = "Musa está escribiendo…", True
+            safe_update(musa_status)
+            self.nb.count_request("Gemini")
+            prompt = self.muse.prompt("seguir", [text], "", "", 4,
+                                      "Esta frase es una idea suelta: desarróllala en barras que la continúen.")
+
+            def done(lines, model, err):
+                musa_status.value = err or "Toca + para guardar una barra junto a tu frase."
+                if lines:
+                    musa_box.visible = True
+                    musa_box.controls = [ft.Row([ft.Container(self.rich_text(l, 17), expand=True),
+                                                 ft.IconButton(ft.Icons.ADD, icon_color=L.accent,
+                                                               on_click=lambda e, l=l: save_verse(l))]) for l in lines[:6]]
+                safe_update(musa_status, musa_box)
+            self.muse.generate_async(key, prompt, "flash", done)
+
+        def rap(e):
+            import random as _r
+            self.page.pop_dialog()
+            self.fill_ch = {"lines": [text, "y ahora sigue tú…"], "words": _r.sample(inspiration.PALABRAS, 3),
+                            "seed": bar.id}
+            self.fill_texts = []
+            self.mark_used(bar.id)
+            self.go("fill")
+
+        def join(e):
+            self.join_from = bar
+            self.page.pop_dialog()
+            self.snack("Ahora toca otra idea flotante para juntarlas")
+
+        def edit(e):
+            self.page.pop_dialog()
+            self.idea_sheet(bar)
+
+        def action(icon, label, cb, color=None):
+            return ft.Container(ft.Row([ft.Icon(icon, color=color or L.accent, size=20), self.txt(label, 14, L.text, "PoppinsMedium")],
+                                       spacing=12), on_click=cb, ink=True, border_radius=14,
+                                padding=ft.Padding.symmetric(vertical=10, horizontal=8))
+        draw_rhymes()
+        self.sheet(ft.Column([
+            ft.Row([ft.Image(src=L.icon("aire"), width=24, height=24), self.txt("Semilla", 13, L.muted)], spacing=8),
+            ft.Text(text, size=26, font_family="Hand", color=L.text),
+            action(ft.Icons.LIBRARY_MUSIC, "Escribir una canción con esto", new_song),
+            action(ft.Icons.AUTO_AWESOME, "Que Musa la desarrolle", musa, "#FF9BE3"),
+            musa_status, musa_box,
+            action(ft.Icons.GRAPHIC_EQ, "Rapearla sobre la pista", rap),
+            action(ft.Icons.CALL_MERGE, "Juntar con otra idea", join),
+            action(ft.Icons.EDIT, "Editar, borrar o mover", edit, L.muted),
+            self.marker("Rimas para esta frase", 16), rhymes_row,
+            nxt, ft.Row([self.button("Guardar como verso", save_next, expand=True, height=44)])],
+            spacing=8, tight=True))
 
     async def cloud_float(self):
         import math
@@ -2351,6 +2483,10 @@ async def main(page: ft.Page):
     if demo == "home:aire":
         app.screen, app.tab, app.ideas_mode = "home", 1, "suelta"
         app.render()
+    if demo == "home:semilla":
+        app.screen, app.tab, app.ideas_mode = "home", 1, "suelta"
+        app.render()
+        app.seed_sheet([b for b in app.nb.ideas() if b.text == "fuego en la tinta"][0])
     if demo == "home:settings":
         app.nb.set_setting("reminder_on", "1")
         app.open_settings()

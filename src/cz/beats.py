@@ -22,7 +22,12 @@ def list_beats(data_dir: str) -> list[tuple[str, str]]:
     return out
 
 
-def import_beat(data_dir: str, path: str) -> str:
-    dest = os.path.join(user_dir(data_dir), os.path.basename(path))
+def import_beat(data_dir: str, path: str, name: str | None = None) -> str:
+    """Copia la base a la app. Con name la renombra (ej. "Boom bap nocturno 90 BPM") conservando la extensión."""
+    base = os.path.basename(path)
+    if name:
+        safe = "".join(c for c in name if c.isalnum() or c in " -_.").strip()
+        base = safe + os.path.splitext(base)[1].lower()
+    dest = os.path.join(user_dir(data_dir), base)
     shutil.copyfile(path, dest)
     return dest

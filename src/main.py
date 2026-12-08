@@ -1195,8 +1195,9 @@ class App:
         self.fill_texts = getattr(self, "fill_texts", [])
         lst = beats.list_beats(self.data_dir)
         paths = [p for _, p in lst]
+        today = self.nb.get_setting(f"pista_{time.strftime('%Y%m%d')}")
         if getattr(self, "fill_beat", None) not in paths:
-            self.fill_beat = paths[ch["seed"] % len(paths)] if paths else None
+            self.fill_beat = today if today in paths else (paths[ch["seed"] % len(paths)] if paths else None)
         chips = ft.Row([self.chip(n[:26], p == self.fill_beat, lambda e, p=p: (setattr(self, "fill_beat", p), self.render()), True)
                         for n, p in lst], spacing=6, scroll=ft.ScrollMode.AUTO)
         self.fill_wchips = ft.Row(spacing=6, wrap=True, alignment=ft.MainAxisAlignment.CENTER)
@@ -1228,6 +1229,11 @@ class App:
         return ft.Column([
             top, ft.Container(prompt, padding=ft.Padding.symmetric(horizontal=16)),
             ft.Container(chips, padding=ft.Padding.symmetric(horizontal=16)),
+            ft.Container(ft.Row([ft.Icon(ft.Icons.AUTO_AWESOME, size=16, color=L.accent),
+                                 self.txt("Crea la pista del día con Google Flow Music", 13, L.accent, "PoppinsSemi"),
+                                 self.txt("›", 18, L.accent)], spacing=6, alignment=ft.MainAxisAlignment.CENTER),
+                         on_click=lambda e: self.beat_prompt_sheet(), ink=True, border_radius=14,
+                         padding=ft.Padding.symmetric(vertical=6, horizontal=12)),
             ft.Container(ft.Column([self.fill_list, ft.Container(self.fill_partial, padding=ft.Padding.symmetric(horizontal=18))],
                                    expand=True), expand=True),
             self.txt("Usa audífonos: así el micrófono escucha tu voz y no la pista.", 11, L.muted, text_align=ft.TextAlign.CENTER),
@@ -1244,6 +1250,53 @@ class App:
                          padding=ft.Padding.symmetric(vertical=4, horizontal=10),
                          animate=ft.Animation(300, ft.AnimationCurve.EASE_OUT)) for w in self.fill_ch["words"]]
         safe_update(self.fill_wchips)
+
+    FLOW_MUSIC_URL = "https://flowmusic.app"
+
+    def beat_prompt_sheet(self, seed=0):
+        L = self.L
+        d = inspiration.daily_beat_prompt(seed=seed)
+
+        async def copy(e):
+            await ft.Clipboard().set(d["prompt"])
+            self.snack("Prompt copiado: pégalo en Flow Music")
+
+        async def open_flow(e):
+            await ft.Clipboard().set(d["prompt"])
+            await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL)
+
+        async def upload(e):
+            files = await self.files.pick_files(dialog_title="Elige la pista que descargaste",
+                                                file_type=ft.FilePickerFileType.CUSTOM,
+                                                allowed_extensions=["mp3", "wav", "ogg", "m4a", "aac", "flac"])
+            if not files or not files[0].path:
+                return
+            self.fill_beat = beats.import_beat(self.data_dir, files[0].path, d["name"])
+            self.fs_beat = self.fill_beat
+            self.nb.set_setting(f"pista_{time.strftime('%Y%m%d')}", self.fill_beat)
+            self.page.pop_dialog()
+            self.snack(f"Pista «{d['name']}» lista para el reto, freestyle y radio")
+            self.go("fill")
+
+        def other(e):
+            self.page.pop_dialog()
+            self.beat_prompt_sheet(seed + 1)
+        steps = ("1. Copia el prompt y abre Flow Music (el prompt ya queda copiado).\n"
+                 "2. Pégalo, genera y elige la versión que más te guste.\n"
+                 "3. Descárgala y vuelve: toca «Subir la pista».")
+        self.sheet(ft.Column([
+            ft.Row([ft.Icon(ft.Icons.AUTO_AWESOME, color=L.accent), self.txt("Pista del día", 20, font="PoppinsSemi")], spacing=8),
+            self.txt(d["summary"], 16, L.text, "PoppinsMedium"),
+            ft.Container(ft.Text(d["prompt"], selectable=True, size=13, font_family="Mono", color=L.text),
+                         bgcolor=L.surface2, border_radius=14, padding=12),
+            self.txt(steps, 12, L.muted),
+            ft.Row([self.button("Copiar prompt", copy, primary=False, expand=True, height=44),
+                    self.button("Abrir Flow Music", open_flow, expand=True, height=44)], spacing=8),
+            ft.Row([self.button("Subir la pista", upload, expand=True, height=44)]),
+            ft.Row([ft.TextButton(content=self.txt("Otra idea", 13, L.accent, "PoppinsSemi"), on_click=other)],
+                   alignment=ft.MainAxisAlignment.CENTER),
+            self.txt(f"Se guardará como «{d['name']}»: así la app sabe sus BPM.", 11, L.muted)],
+            spacing=12, tight=True))
 
     async def fill_toggle(self):
         if self.fill_running:
@@ -2140,6 +2193,10 @@ async def main(page: ft.Page):
         if screen == "song":
             app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
+    if demo == "fill:prompt":
+        app.screen = "fill"
+        app.render()
+        app.beat_prompt_sheet()
     if demo == "fill":
         async def no_beat(*a, **k):
             pass

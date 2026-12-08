@@ -52,3 +52,15 @@ def test_daily_fill():
     assert a == I.daily_fill(datetime.date(2026, 12, 8)) and len(a["lines"]) == 2 and len(a["words"]) == 3
     assert I.daily_fill(datetime.date(2026, 12, 8), seed=1) != a
     assert I.words_used(["camino", "corazón", "luz"], "Mi Corazon y mis caminos") == ["camino", "corazón"]
+
+
+def test_beat_prompt(tmp_path):
+    import datetime
+    from cz import beats, inspiration as I
+    d = I.daily_beat_prompt(datetime.date(2026, 12, 9))
+    assert d == I.daily_beat_prompt(datetime.date(2026, 12, 9)) and f"{d['bpm']} BPM" in d["prompt"]
+    assert "NO vocals" in d["prompt"] and d["name"].endswith("BPM")
+    src = tmp_path / "flow_123.MP3"
+    src.write_bytes(b"x")
+    out = beats.import_beat(str(tmp_path), str(src), d["name"])
+    assert out.endswith(d["name"] + ".mp3")

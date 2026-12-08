@@ -241,7 +241,8 @@ class App:
         if self.screen != "intro":
             body = ft.Column([self.radio_bar(), ft.Container(body, expand=True)], spacing=0, expand=True)
             layers.append(ft.SafeArea(body, expand=True))
-            layers.append(self.radio_button())
+            if self.screen not in ("live", "freestyle", "prompter"):
+                layers.append(self.radio_button())
         else:
             layers.append(ft.SafeArea(body, expand=True))
         p.controls.append(ft.Stack(layers, expand=True))
@@ -788,6 +789,7 @@ class App:
         title = ft.Container(self.txt(song.title, 20, font="PoppinsSemi", max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                              expand=True, on_click=lambda e: self.rename(song))
         top = ft.Container(ft.Row([self.icon_btn("back", lambda e: self.go("home")), title,
+                                   self.icon_btn("voz", lambda e: self.go("live"), tooltip="Modo audio"),
                                    self.muse_icon(lambda e: self.muse_sheet(song)),
                                    self.icon_btn("mas", lambda e: self.song_menu(song))],
                                   vertical_alignment=ft.CrossAxisAlignment.CENTER), padding=ft.Padding.only(left=6, top=4, right=6, bottom=2))
@@ -1033,21 +1035,138 @@ class App:
     def on_speech_result(self, e):
         if self.speech_target == "freestyle":
             self.fs_on_result(e.text, e.final)
+        elif self.speech_target == "live":
+            self.live_on_result(e.text, e.final)
         elif callable(self.speech_target) and e.final:
             target, self.speech_target = self.speech_target, None
             target(e.text)
 
     def on_speech_status(self, e):
         # el reconocedor de Android se detiene tras cada pausa: en freestyle lo reiniciamos
+        if self.speech_target == "live" and getattr(self, "live_running", False) and e.status in ("done", "notListening"):
+            self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
         if self.speech_target == "freestyle" and getattr(self, "fs_running", False) and e.status in ("done", "notListening"):
             self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
 
     def on_speech_error(self, e):
-        if self.speech_target == "freestyle" and getattr(self, "fs_running", False):
+        if self.speech_target in ("freestyle", "live") and (getattr(self, "fs_running", False) or
+                                                            getattr(self, "live_running", False)):
             if not e.permanent or "no_match" in e.message or "speech_timeout" in e.message:
                 self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
                 return
         self.snack(f"Voz: {e.message}")
+
+    # ================= modo audio (escritura en vivo) =================
+    def live_view(self):
+        L = self.L
+        song = self.nb.song(self.song_id)
+        if not song:
+            self.screen = "home"
+            return self.home_view()
+        self.live_running = getattr(self, "live_running", False)
+        self.live_texts = getattr(self, "live_texts", [])
+        self.live_list = ft.ListView(spacing=8, expand=True, auto_scroll=True,
+                                     padding=ft.Padding.symmetric(vertical=8, horizontal=18))
+        self.live_partial = ft.Text("", size=24, font_family="Hand", color=L.accent)
+        self.live_clock = self.txt("Toca y habla: lo que digas se escribe al instante", 13, L.muted, "PoppinsMedium",
+                                   text_align=ft.TextAlign.CENTER)
+        self.live_dot = ft.Container(width=52, height=52, border_radius=52, bgcolor=REC,
+                                     animate=ft.Animation(500, ft.AnimationCurve.EASE_IN_OUT))
+        rec = ft.Container(self.live_dot, width=96, height=96, border_radius=96, border=ft.Border.all(4, L.text),
+                           alignment=ft.Alignment.CENTER, on_click=lambda e: self.page.run_task(self.live_toggle), ink=True)
+        for t in self.live_texts:
+            self.live_list.controls.append(self.live_line(t))
+
+        def save(to_song):
+            if not self.live_texts:
+                return self.snack("Todavía no hay nada escrito")
+            for t in self.live_texts:
+                self.nb.add_bar(t, song.id if to_song else None, self.section if to_song else "")
+            n = len(self.live_texts)
+            self.live_texts = []
+            self.snack(f"{n} barras agregadas a {self.section}" if to_song else f"{n} ideas guardadas")
+            self.page.run_task(self.live_leave)
+        top = self.header(f"Modo audio · {self.section}", back=lambda e: self.page.run_task(self.live_leave))
+        return ft.Column([
+            top,
+            ft.Container(ft.Column([self.live_list, ft.Container(self.live_partial, padding=ft.Padding.symmetric(horizontal=18))],
+                                   expand=True), expand=True),
+            self.txt("Cada pausa cierra una barra. Toca una para editarla o borrarla.", 12, L.muted,
+                     text_align=ft.TextAlign.CENTER),
+            ft.Column([rec, self.live_clock], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8),
+            ft.Container(ft.Row([self.button("Guardar como ideas", lambda e: save(False), primary=False, expand=True, height=44),
+                                 self.button(f"Agregar a {self.section}", lambda e: save(True), expand=True, height=44)],
+                                spacing=8), padding=ft.Padding.only(left=16, right=16, bottom=14))],
+            spacing=8, expand=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def live_line(self, text):
+        L = self.L
+
+        def edit(e):
+            f = self.field("Barra", text, mono=True, autofocus=True)
+
+            def ok():
+                i = self.live_texts.index(text)
+                v = (f.value or "").strip()
+                self.live_texts[i:i + 1] = [v] if v else []
+                self.render()
+            self.dialog("Editar", f, [("Borrar", lambda: (self.live_texts.remove(text), self.render())),
+                                      ("Guardar", ok)])
+        return self.card(ft.Row([ft.Container(self.rich(text), expand=True),
+                                 self.txt(str(count_line_sung(text)), 11, L.muted)]), on_click=edit, padding=12)
+
+    async def live_toggle(self):
+        if self.live_running:
+            return await self.live_stop()
+        await self.radio_pause()
+        if not await self.speech.initialize():
+            return self.snack("El reconocimiento de voz no está disponible")
+        self.live_running, self.live_t0 = True, time.monotonic()
+        self.speech_target = "live"
+        self.live_clock.value, self.live_clock.color = "Escuchando… toca para pausar", REC
+        safe_update(self.live_clock)
+        self.page.run_task(self.live_blink)
+        await self.speech.listen(locale="es_ES", pause_for=4, listen_for=120)
+
+    async def live_blink(self):
+        on = True
+        while getattr(self, "live_running", False) and mounted(self.live_dot):
+            on = not on
+            self.live_dot.bgcolor = REC if on else "#3D0712"
+            self.live_clock.value = f"REC  {fmt_time(time.monotonic() - self.live_t0)} · toca para pausar"
+            safe_update(self.live_dot, self.live_clock)
+            await asyncio.sleep(.6)
+
+    def live_on_result(self, text, final):
+        if not self.live_running:
+            return
+        if final and text.strip():
+            t = text.strip()
+            t = t[0].upper() + t[1:]
+            self.live_texts.append(t)
+            self.live_list.controls.append(self.live_line(t))
+            self.live_partial.value = ""
+            safe_update(self.live_list, self.live_partial)
+        else:
+            self.live_partial.value = text
+            safe_update(self.live_partial)
+
+    async def live_stop(self):
+        if not getattr(self, "live_running", False):
+            return
+        pending = (self.live_partial.value or "").strip()
+        if pending:  # lo último que se alcanzó a decir también queda escrito
+            self.live_on_result(pending, True)
+        self.live_running = False
+        self.speech_target = None
+        await self.speech.stop()
+        self.live_dot.bgcolor = REC
+        self.live_clock.value, self.live_clock.color = "En pausa · toca para seguir", self.L.muted
+        safe_update(self.live_dot, self.live_clock)
+
+    async def live_leave(self):
+        await self.live_stop()
+        self.go("song")
 
     # ================= freestyle =================
     def freestyle_view(self):
@@ -1859,6 +1978,10 @@ async def main(page: ft.Page):
         if screen == "song":
             app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
+    if demo == "song:live":
+        app.screen = "live"
+        app.render()
+        await app.live_toggle()
     if demo == "song:muse":
         app.screen = "song"
         app.render()

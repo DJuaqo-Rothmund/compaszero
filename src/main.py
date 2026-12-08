@@ -1088,7 +1088,10 @@ class App:
         await self.stop_beat()
         self.beat_audio.src = path
         self.beat_audio.update()
-        await self.beat_audio.play()
+        try:
+            await self.beat_audio.play()
+        except Exception as ex:
+            self.snack(f"No se pudo reproducir la pista: {ex}")
         self.beat_playing = path
         self.metronome_task = asyncio.create_task(self.metronome(bpm, on_beat))
 
@@ -1418,10 +1421,38 @@ class App:
         lst = beats.list_beats(self.data_dir)
         paths = [p for _, p in lst]
         today = self.nb.get_setting(f"pista_{time.strftime('%Y%m%d')}")
-        if getattr(self, "fill_beat", None) not in paths:
-            self.fill_beat = today if today in paths else (paths[ch["seed"] % len(paths)] if paths else None)
-        chips = ft.Row([self.chip(n[:26], p == self.fill_beat, lambda e, p=p: (setattr(self, "fill_beat", p), self.render()), True)
-                        for n, p in lst], spacing=6, scroll=ft.ScrollMode.AUTO)
+        has_today = bool(today) and os.path.exists(today)
+        exc = getattr(self, "fill_exception", False)
+        if has_today and not exc:
+            self.fill_beat = today
+        elif not exc:
+            self.fill_beat = None
+        elif self.fill_beat not in paths:
+            self.fill_beat = None
+
+        def use_other(e):
+            self.dialog("Usar otra pista", self.txt("El reto se hace con la pista del día de Flow Music. Usa otra solo si hoy no "
+                                                    "pudiste crearla o subirla.", 14),
+                        [("Cancelar", None), ("Usar otra hoy", lambda: (setattr(self, "fill_exception", True), self.render()))])
+
+        def pick(p):
+            self.fill_beat = p
+            self.render()
+        if self.fill_beat and not exc:
+            chips = ft.Container(ft.Row([ft.Icon(ft.Icons.GRAPHIC_EQ, color=L.accent, size=20),
+                                         ft.Column([self.txt("Pista del día (Flow Music)", 11, L.muted),
+                                                    self.txt(os.path.splitext(os.path.basename(self.fill_beat))[0], 14, L.text,
+                                                             "PoppinsSemi")], spacing=0, expand=True)], spacing=10),
+                                 bgcolor=L.surface2, border_radius=16, padding=ft.Padding.symmetric(vertical=8, horizontal=12))
+        elif exc:
+            chips = ft.Column([self.txt("Pista excepcional de hoy:", 11, L.muted),
+                               ft.Row([self.chip(n[:26], p == self.fill_beat, lambda e, p=p: pick(p), True) for n, p in lst],
+                                      spacing=6, scroll=ft.ScrollMode.AUTO)], spacing=4)
+        else:
+            chips = ft.Column([
+                ft.Row([self.button("Crear pista del día en Flow Music", lambda e: self.beat_prompt_sheet(), expand=True, height=44)]),
+                ft.Row([ft.TextButton(content=self.txt("No puedo hoy: usar otra pista", 12, L.muted), on_click=use_other)],
+                       alignment=ft.MainAxisAlignment.CENTER)], spacing=2)
         self.fill_wchips = ft.Row(spacing=6, wrap=True, alignment=ft.MainAxisAlignment.CENTER)
         prompt = self.card(ft.Column([
             self.txt(ch["lines"][0], 20, L.text, "Hand"),
@@ -1444,7 +1475,7 @@ class App:
         def other(e):
             self.fill_seed += 1
             self.fill_ch = inspiration.daily_fill(seed=self.fill_seed)
-            self.fill_texts, self.fill_beat = [], None
+            self.fill_texts = []
             self.render()
         top = self.header("Completa sobre la pista", back=lambda e: self.page.run_task(self.fill_leave),
                           actions=[ft.TextButton(content=self.txt("Otro", 13, L.accent, "PoppinsSemi"), on_click=other)])
@@ -1452,9 +1483,11 @@ class App:
             top, ft.Container(prompt, padding=ft.Padding.symmetric(horizontal=16)),
             ft.Container(chips, padding=ft.Padding.symmetric(horizontal=16)),
             ft.Container(ft.Row([ft.Icon(ft.Icons.AUTO_AWESOME, size=16, color=L.accent),
-                                 self.txt("Crea la pista del día con Google Flow Music", 13, L.accent, "PoppinsSemi"),
+                                 self.txt("Cambiar la pista del día" if self.fill_beat and not exc else
+                                          "Crea la pista del día con Google Flow Music", 13, L.accent, "PoppinsSemi"),
                                  self.txt("›", 18, L.accent)], spacing=6, alignment=ft.MainAxisAlignment.CENTER),
                          on_click=lambda e: self.beat_prompt_sheet(), ink=True, border_radius=14,
+                         visible=bool(self.fill_beat) and not exc,
                          padding=ft.Padding.symmetric(vertical=6, horizontal=12)),
             ft.Container(ft.Column([self.fill_list, ft.Container(self.fill_partial, padding=ft.Padding.symmetric(horizontal=18))],
                                    expand=True), expand=True),
@@ -1488,12 +1521,11 @@ class App:
             await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL)
 
         async def upload(e):
-            files = await self.files.pick_files(dialog_title="Elige la pista que descargaste",
-                                                file_type=ft.FilePickerFileType.CUSTOM,
-                                                allowed_extensions=["mp3", "wav", "ogg", "m4a", "aac", "flac"])
-            if not files or not files[0].path:
+            path = await self.pick_audio("Elige la pista que descargaste de Flow Music", d["name"])
+            if not path:
                 return
-            self.fill_beat = beats.import_beat(self.data_dir, files[0].path, d["name"])
+            self.fill_beat = path
+            self.fill_exception = False
             self.fs_beat = self.fill_beat
             self.nb.set_setting(f"pista_{time.strftime('%Y%m%d')}", self.fill_beat)
             self.page.pop_dialog()
@@ -1525,7 +1557,7 @@ class App:
             return await self.fill_stop()
         await self.radio_pause()
         if not self.fill_beat:
-            return self.snack("Importa o descubre una base primero")
+            return self.beat_prompt_sheet()
         if not await self.speech.initialize():
             return self.snack("El reconocimiento de voz no está disponible")
         self.fill_texts = []
@@ -1693,11 +1725,34 @@ class App:
         await self.fs_stop(review=False)
         self.go("home", tab=2)
 
+    async def pick_audio(self, title="Elige una base", name=None):
+        """Elige un audio del teléfono y lo copia a la app. Devuelve la ruta o None (y avisa si falla)."""
+        try:
+            files = await self.files.pick_files(dialog_title=title, file_type=ft.FilePickerFileType.ANY, with_data=True)
+        except Exception as ex:
+            self.snack(f"No se pudo abrir el selector: {ex}")
+            return None
+        if not files:
+            return None
+        f = files[0]
+        ext = os.path.splitext(f.name or f.path or "")[1].lower()
+        if ext and ext not in beats.AUDIO_EXTS:
+            self.snack(f"«{f.name}» no parece un audio (mp3, wav, m4a…)")
+            return None
+        try:
+            if f.path and os.path.exists(f.path):
+                return beats.import_beat(self.data_dir, f.path, name)
+            if getattr(f, "bytes", None):
+                return beats.import_data(self.data_dir, f.bytes, f.name or "pista.mp3", name)
+            self.snack("Android no entregó el archivo. Prueba elegirlo desde «Descargas» o «Archivos».")
+        except Exception as ex:
+            self.snack(f"No se pudo copiar la pista: {ex}")
+        return None
+
     async def import_beat(self):
-        files = await self.files.pick_files(dialog_title="Elige una base", file_type=ft.FilePickerFileType.CUSTOM,
-                                            allowed_extensions=["mp3", "wav", "ogg", "m4a", "aac", "flac"])
-        if files and files[0].path:
-            self.fs_beat = beats.import_beat(self.data_dir, files[0].path)
+        path = await self.pick_audio()
+        if path:
+            self.fs_beat = path
             self.render()
 
     # ================= revisión =================

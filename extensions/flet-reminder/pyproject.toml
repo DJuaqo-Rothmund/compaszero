@@ -1,0 +1,13 @@
+[project]
+name = "flet-reminder"
+version = "0.1.0"
+description = "Recordatorios diarios (notificaciones locales programadas en Android) para apps Flet."
+requires-python = ">=3.10"
+dependencies = ["flet"]
+
+[tool.setuptools.package-data]
+"flutter.flet_reminder" = ["pubspec.yaml", "lib/**", "android/**"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"

@@ -64,3 +64,11 @@ def test_beat_prompt(tmp_path):
     src.write_bytes(b"x")
     out = beats.import_beat(str(tmp_path), str(src), d["name"])
     assert out.endswith(d["name"] + ".mp3")
+
+
+def test_reminder_items():
+    import datetime
+    from cz import inspiration as I
+    items = I.reminder_items(datetime.date.today(), 19, days=14)
+    assert 13 <= len(items) <= 14 and all("usa:" in i["title"] for i in items)
+    assert items == sorted(items, key=lambda i: i["at"]) and len({i["body"] for i in items}) > 5

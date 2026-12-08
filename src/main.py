@@ -4,6 +4,7 @@ Interfaz en Flet (Python + Flutter). La lógica vive en cz/: base de datos, síl
 ortografía, sinónimos, bases y búsqueda de bases libres.
 """
 import asyncio
+import datetime
 import json
 import os
 import re
@@ -26,6 +27,10 @@ try:
     from flet_speech import SpeechToText
 except ImportError:  # en el PC sin la extensión
     SpeechToText = None
+try:
+    from flet_reminder import Reminder
+except ImportError:
+    Reminder = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INTRO_SECONDS = 9.2
@@ -132,6 +137,7 @@ class App:
         self.speech.on_result = self.on_speech_result
         self.speech.on_status = self.on_speech_status
         self.speech.on_error = self.on_speech_error
+        self.reminder = Reminder() if Reminder and page.platform == ft.PagePlatform.ANDROID else None
         self.speech_target = None  # "freestyle" o un callback de dictado
         self.beat_playing = None
         self.metronome_task = None
@@ -1980,6 +1986,70 @@ class App:
         discover.quota("Openverse", "", ov_done)
         discover.quota("Jamendo", self.nb.get_setting("jamendo_client_id"), jm_done)
 
+    # ================= recordatorio diario =================
+    REMINDER_HOURS = [8, 12, 16, 19, 21, 23]
+
+    async def schedule_reminders(self, ask=False):
+        """Programa los avisos de los próximos 14 días (cada uno con su frase y su pista)."""
+        if not self.reminder:
+            return False
+        try:
+            if self.nb.get_setting("reminder_on") != "1":
+                await self.reminder.cancel_all()
+                return True
+            if ask and not await self.reminder.request_permission():
+                self.snack("Activa las notificaciones de CompásZero en los ajustes del teléfono")
+                return False
+            hour = int(self.nb.get_setting("reminder_hour", "19"))
+            await self.reminder.schedule(inspiration.reminder_items(datetime.date.today(), hour))
+            return True
+        except Exception as ex:
+            self.snack(f"Recordatorio: {ex}")
+            return False
+
+    async def test_reminder(self):
+        if not self.reminder:
+            return self.snack("Los avisos funcionan en el teléfono (Android)")
+        if not await self.reminder.request_permission():
+            return self.snack("Activa las notificaciones de CompásZero en los ajustes del teléfono")
+        ch = inspiration.daily_fill()
+        await self.reminder.schedule([{"at": int((time.time() + 10) * 1000), "title": f"Reto del día · usa: {', '.join(ch['words'])}",
+                                       "body": f"«{ch['lines'][0]} {ch['lines'][1]}»"}])
+        self.snack("En 10 segundos te llega un aviso de prueba (puedes cerrar la app)")
+        await asyncio.sleep(12)
+        await self.schedule_reminders()
+
+    def reminder_settings(self):
+        L = self.L
+        on = self.nb.get_setting("reminder_on") == "1"
+        hour = int(self.nb.get_setting("reminder_hour", "19"))
+
+        def toggle(e):
+            self.nb.set_setting("reminder_on", "1" if e.control.value else "0")
+            self.page.run_task(self.schedule_reminders, True)
+            hours.visible = e.control.value
+            safe_update(hours)
+
+        def set_hour(h):
+            self.nb.set_setting("reminder_hour", str(h))
+            hours.controls[1].controls = chips(h)
+            safe_update(hours)
+            self.page.run_task(self.schedule_reminders)
+
+        def chips(cur):
+            return [self.chip(f"{h}:00", h == cur, lambda e, h=h: set_hour(h), True) for h in self.REMINDER_HOURS]
+        hours = ft.Column([self.txt("Hora del aviso", 13, L.muted),
+                           ft.Row(chips(hour), wrap=True, spacing=6, run_spacing=6),
+                           ft.TextButton(content=self.txt("Enviar aviso de prueba", 13, L.accent, "PoppinsSemi"),
+                                         on_click=lambda e: self.page.run_task(self.test_reminder))],
+                          spacing=6, visible=on)
+        return ft.Column([
+            ft.Row([ft.Column([self.txt("Recordatorio diario", 15, font="PoppinsMedium"),
+                               self.txt("Te llega la frase del reto, sus 3 palabras y la pista del día", 11, L.muted)],
+                              spacing=0, expand=True),
+                    ft.Switch(value=on, active_color=L.accent, on_change=toggle)]),
+            hours], spacing=6)
+
     # ================= Musa (IA) =================
     MUSE_GRADIENT = ["#FFE27A", "#FF7AD9", "#7AE7FF"]
 
@@ -2143,6 +2213,7 @@ class App:
             chooser("Tema", list(THEMES), L.theme, "theme"),
             chooser("Color de botones y destacados", list(ACCENTS), L.accent_name, "accent"),
             chooser("Fondo", TEXTURES, L.texture, "texture"),
+            self.reminder_settings(),
             gkey,
             self.txt(f"Musa hoy: {self.nb.requests_used('Gemini')[0]} pedidos. La clave queda solo en este teléfono "
                      "(no va en la copia). En el plan gratis Google puede usar lo que envías para mejorar sus modelos.",
@@ -2162,6 +2233,7 @@ async def main(page: ft.Page):
     page.title = "CompásZero"
     app = App(page)
     page.on_view_pop = None
+    page.run_task(app.schedule_reminders)  # cada vez que abres la app se renuevan los próximos 14 avisos
 
     def back(e):
         if app.screen == "lesson":
@@ -2193,6 +2265,9 @@ async def main(page: ft.Page):
         if screen == "song":
             app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
+    if demo == "home:settings":
+        app.nb.set_setting("reminder_on", "1")
+        app.open_settings()
     if demo == "fill:prompt":
         app.screen = "fill"
         app.render()

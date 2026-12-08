@@ -134,3 +134,22 @@ def daily_beat_prompt(day: datetime.date | None = None, seed: int = 0) -> dict:
     name = f"{est} {clima} {bpm} BPM"
     return {"name": name, "bpm": bpm, "summary": f"{est} {clima} con {inst[0][0]} y {inst[1][0]}, {bpm} BPM",
             "prompt": prompt}
+
+
+def reminder_items(start: datetime.date, hour: int, days: int = 14, minute: int = 0) -> list[dict]:
+    """Avisos de los próximos días, cada uno con la frase y la pista de su día (hora local)."""
+    import time as _t
+    out = []
+    now = _t.time()
+    for i in range(days + 1):
+        d = start + datetime.timedelta(days=i)
+        at = _t.mktime((d.year, d.month, d.day, hour, minute, 0, 0, 0, -1))
+        if at <= now:
+            continue
+        ch, beat = daily_fill(d), daily_beat_prompt(d)
+        out.append({"at": int(at * 1000),
+                    "title": f"Reto del día · usa: {', '.join(ch['words'])}",
+                    "body": f"«{ch['lines'][0]} {ch['lines'][1]}»\nPista: {beat['summary']}. Toca para completarlo."})
+        if len(out) >= days:
+            break
+    return out

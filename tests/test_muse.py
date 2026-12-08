@@ -43,3 +43,12 @@ def test_key_not_in_backup(tmp_path):
     nb.set_setting("theme", "Papel")
     out = nb.export_json()
     assert "secreto" not in out and "Papel" in out
+
+
+def test_daily_fill():
+    import datetime
+    from cz import inspiration as I
+    a = I.daily_fill(datetime.date(2026, 12, 8))
+    assert a == I.daily_fill(datetime.date(2026, 12, 8)) and len(a["lines"]) == 2 and len(a["words"]) == 3
+    assert I.daily_fill(datetime.date(2026, 12, 8), seed=1) != a
+    assert I.words_used(["camino", "corazón", "luz"], "Mi Corazon y mis caminos") == ["camino", "corazón"]

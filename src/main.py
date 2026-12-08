@@ -241,7 +241,7 @@ class App:
         if self.screen != "intro":
             body = ft.Column([self.radio_bar(), ft.Container(body, expand=True)], spacing=0, expand=True)
             layers.append(ft.SafeArea(body, expand=True))
-            if self.screen not in ("live", "freestyle", "prompter"):
+            if self.screen not in ("live", "freestyle", "prompter", "fill"):
                 layers.append(self.radio_button())
         else:
             layers.append(ft.SafeArea(body, expand=True))
@@ -360,7 +360,14 @@ class App:
                                  padding=ft.Padding.symmetric(vertical=9, horizontal=20), on_click=start, ink=True),
                     ft.Container(self.txt("Otro tema", 14, L.on_accent, "PoppinsMedium"), border_radius=20,
                                  padding=ft.Padding.symmetric(vertical=9, horizontal=16), on_click=other, ink=True,
-                                 border=ft.Border.all(1, W(.5, L.on_accent)))], spacing=10)], spacing=6),
+                                 border=ft.Border.all(1, W(.5, L.on_accent)))], spacing=10),
+            ft.Container(ft.Row([ft.Icon(ft.Icons.GRAPHIC_EQ, color=L.on_accent, size=20),
+                                 ft.Column([self.txt("Completa sobre la pista", 14, L.on_accent, "PoppinsSemi"),
+                                            self.txt("Te damos 2 líneas y 3 palabras; tú sigues rapeando",
+                                                     11, W(.8, L.on_accent))], spacing=0, expand=True),
+                                 self.txt("›", 22, L.on_accent)], spacing=10),
+                         bgcolor=W(.16, "#000000"), border_radius=16, padding=ft.Padding.symmetric(vertical=8, horizontal=12),
+                         on_click=lambda e: self.go("fill"), ink=True, margin=ft.Margin.only(top=4))], spacing=6),
             padding=18, border_radius=24,
             gradient=ft.LinearGradient(begin=ft.Alignment.TOP_LEFT, end=ft.Alignment.BOTTOM_RIGHT,
                                        colors=[L.accent, W(.75, L.accent)]),
@@ -448,6 +455,9 @@ class App:
         """Índice donde empieza la terminación que rima (vocal tónica)."""
         info = stress_info(word)
         return info[0] if info else 0
+
+    def rich_text(self, text, size=20):
+        return ft.Text(spans=self.rich(text, self.L.accent), font_family="Hand", size=size, color=self.L.text)
 
     def rich(self, text, color=None, base_color=None):
         """Barra con marcas (énfasis, subrayado, tachado, resaltado, pausas, bombo, caja),
@@ -1035,6 +1045,8 @@ class App:
     def on_speech_result(self, e):
         if self.speech_target == "freestyle":
             self.fs_on_result(e.text, e.final)
+        elif self.speech_target == "fill":
+            self.fill_on_result(e.text, e.final)
         elif self.speech_target == "live":
             self.live_on_result(e.text, e.final)
         elif callable(self.speech_target) and e.final:
@@ -1043,14 +1055,16 @@ class App:
 
     def on_speech_status(self, e):
         # el reconocedor de Android se detiene tras cada pausa: en freestyle lo reiniciamos
+        if self.speech_target == "fill" and getattr(self, "fill_running", False) and e.status in ("done", "notListening"):
+            self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
         if self.speech_target == "live" and getattr(self, "live_running", False) and e.status in ("done", "notListening"):
             self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
         if self.speech_target == "freestyle" and getattr(self, "fs_running", False) and e.status in ("done", "notListening"):
             self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
 
     def on_speech_error(self, e):
-        if self.speech_target in ("freestyle", "live") and (getattr(self, "fs_running", False) or
-                                                            getattr(self, "live_running", False)):
+        if self.speech_target in ("freestyle", "live", "fill") and (
+                getattr(self, "fs_running", False) or getattr(self, "live_running", False) or getattr(self, "fill_running", False)):
             if not e.permanent or "no_match" in e.message or "speech_timeout" in e.message:
                 self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
                 return
@@ -1112,7 +1126,7 @@ class App:
                 self.render()
             self.dialog("Editar", f, [("Borrar", lambda: (self.live_texts.remove(text), self.render())),
                                       ("Guardar", ok)])
-        return self.card(ft.Row([ft.Container(self.rich(text), expand=True),
+        return self.card(ft.Row([ft.Container(self.rich_text(text, 18), expand=True),
                                  self.txt(str(count_line_sung(text)), 11, L.muted)]), on_click=edit, padding=12)
 
     async def live_toggle(self):
@@ -1167,6 +1181,154 @@ class App:
     async def live_leave(self):
         await self.live_stop()
         self.go("song")
+
+    # ================= reto: completa sobre la pista =================
+    FILL_BARS = 8
+
+    def fill_view(self):
+        L = self.L
+        if not hasattr(self, "fill_ch"):
+            self.fill_seed = 0
+            self.fill_ch = inspiration.daily_fill()
+        ch = self.fill_ch
+        self.fill_running = getattr(self, "fill_running", False)
+        self.fill_texts = getattr(self, "fill_texts", [])
+        lst = beats.list_beats(self.data_dir)
+        paths = [p for _, p in lst]
+        if getattr(self, "fill_beat", None) not in paths:
+            self.fill_beat = paths[ch["seed"] % len(paths)] if paths else None
+        chips = ft.Row([self.chip(n[:26], p == self.fill_beat, lambda e, p=p: (setattr(self, "fill_beat", p), self.render()), True)
+                        for n, p in lst], spacing=6, scroll=ft.ScrollMode.AUTO)
+        self.fill_wchips = ft.Row(spacing=6, wrap=True, alignment=ft.MainAxisAlignment.CENTER)
+        prompt = self.card(ft.Column([
+            self.txt(ch["lines"][0], 20, L.text, "Hand"),
+            self.txt(ch["lines"][1], 20, L.accent, "Hand"),
+            ft.Container(height=4),
+            ft.Row([self.txt("Usa:", 12, L.muted), self.fill_wchips], spacing=8,
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER)], spacing=2), padding=16, stripe=True)
+        self.fill_list = ft.ListView(spacing=4, expand=True, auto_scroll=True, padding=ft.Padding.symmetric(vertical=4, horizontal=18))
+        for t in self.fill_texts:
+            self.fill_list.controls.append(self.rich_text(t))
+        self.fill_partial = ft.Text("", size=22, font_family="Hand", color=L.accent, italic=True)
+        self.fill_clock = self.txt(f"Lee las líneas, toca REC y sigue rapeando {self.FILL_BARS} compases", 13, L.muted,
+                                   "PoppinsMedium", text_align=ft.TextAlign.CENTER)
+        self.fill_dot = ft.Container(width=52, height=52, border_radius=52, bgcolor=REC,
+                                     animate=ft.Animation(300, ft.AnimationCurve.EASE_IN_OUT))
+        rec = ft.Container(self.fill_dot, width=96, height=96, border_radius=96, border=ft.Border.all(4, L.text),
+                           alignment=ft.Alignment.CENTER, on_click=lambda e: self.page.run_task(self.fill_toggle), ink=True)
+        self.fill_paint_words()
+
+        def other(e):
+            self.fill_seed += 1
+            self.fill_ch = inspiration.daily_fill(seed=self.fill_seed)
+            self.fill_texts, self.fill_beat = [], None
+            self.render()
+        top = self.header("Completa sobre la pista", back=lambda e: self.page.run_task(self.fill_leave),
+                          actions=[ft.TextButton(content=self.txt("Otro", 13, L.accent, "PoppinsSemi"), on_click=other)])
+        return ft.Column([
+            top, ft.Container(prompt, padding=ft.Padding.symmetric(horizontal=16)),
+            ft.Container(chips, padding=ft.Padding.symmetric(horizontal=16)),
+            ft.Container(ft.Column([self.fill_list, ft.Container(self.fill_partial, padding=ft.Padding.symmetric(horizontal=18))],
+                                   expand=True), expand=True),
+            self.txt("Usa audífonos: así el micrófono escucha tu voz y no la pista.", 11, L.muted, text_align=ft.TextAlign.CENTER),
+            ft.Column([rec, self.fill_clock], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8),
+            ft.Container(height=14)], spacing=8, expand=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def fill_paint_words(self):
+        L = self.L
+        used = inspiration.words_used(self.fill_ch["words"], " ".join(self.fill_texts + [self.fill_partial.value or ""]))
+        self.fill_wchips.controls = [
+            ft.Container(ft.Row(([ft.Icon(ft.Icons.CHECK, size=14, color=L.on_accent)] if w in used else []) +
+                                [self.txt(w, 13, L.on_accent if w in used else L.text, "PoppinsSemi")], spacing=3, tight=True),
+                         bgcolor=L.accent if w in used else L.surface2, border_radius=14,
+                         padding=ft.Padding.symmetric(vertical=4, horizontal=10),
+                         animate=ft.Animation(300, ft.AnimationCurve.EASE_OUT)) for w in self.fill_ch["words"]]
+        safe_update(self.fill_wchips)
+
+    async def fill_toggle(self):
+        if self.fill_running:
+            return await self.fill_stop()
+        await self.radio_pause()
+        if not self.fill_beat:
+            return self.snack("Importa o descubre una base primero")
+        if not await self.speech.initialize():
+            return self.snack("El reconocimiento de voz no está disponible")
+        self.fill_texts = []
+        self.fill_list.controls = []
+        self.fill_running, self.fill_t0 = True, time.monotonic()
+        self.speech_target = "fill"
+        self.fill_paint_words()
+
+        async def on_beat(n):
+            if not self.fill_running:
+                return
+            bar = (n - 1) // 4 + 1
+            self.fill_dot.bgcolor = REC if n % 4 == 1 else "#3D0712"
+            if bar > self.FILL_BARS:
+                self.page.run_task(self.fill_stop)
+                return
+            self.fill_clock.value = f"Compás {bar} de {self.FILL_BARS}  ·  toca para terminar"
+            self.fill_clock.color = REC
+            safe_update(self.fill_dot, self.fill_clock)
+        await self.play_beat(self.fill_beat, bpm_of(self.fill_beat), on_beat)
+        await self.speech.listen(locale="es_ES", pause_for=4, listen_for=120)
+
+    def fill_on_result(self, text, final):
+        if not self.fill_running:
+            return
+        if final and text.strip():
+            t = text.strip()
+            self.fill_texts.append(t[0].upper() + t[1:])
+            self.fill_list.controls.append(self.rich_text(self.fill_texts[-1]))
+            self.fill_partial.value = ""
+            safe_update(self.fill_list)
+        else:
+            self.fill_partial.value = text
+        safe_update(self.fill_partial)
+        self.fill_paint_words()
+
+    async def fill_stop(self, show=True):
+        if not getattr(self, "fill_running", False):
+            return
+        pending = (self.fill_partial.value or "").strip()
+        if pending:
+            self.fill_on_result(pending, True)
+        self.fill_running = False
+        self.speech_target = None
+        await self.speech.stop()
+        await self.stop_beat()
+        self.fill_dot.bgcolor = REC
+        self.fill_clock.value, self.fill_clock.color = "Toca REC para intentarlo otra vez", self.L.muted
+        safe_update(self.fill_dot, self.fill_clock)
+        if show:
+            self.fill_result()
+
+    def fill_result(self):
+        L = self.L
+        ch, texts = self.fill_ch, list(self.fill_texts)
+        used = inspiration.words_used(ch["words"], " ".join(texts))
+        secs = time.monotonic() - self.fill_t0
+        stars = "★" * (len(used) + (1 if len(texts) >= 4 else 0)) + "☆" * (4 - len(used) - (1 if len(texts) >= 4 else 0))
+
+        def save():
+            sid = self.nb.create_song(f"Reto {time.strftime('%d/%m')}: {ch['lines'][0][:28].rstrip(',')}")
+            self.nb.set_song(sid, tags="#reto #pista", beat=self.fill_beat)
+            for t in ch["lines"] + texts:
+                self.nb.add_bar(t, sid, "Verso")
+            self.fill_texts = []
+            self.go("song", song_id=sid)
+        msg = ft.Column([
+            self.txt(stars, 30, L.accent),
+            self.txt(f"Palabras usadas: {len(used)} de 3" + (f" ({', '.join(used)})" if used else ""), 14),
+            self.txt(f"Barras dichas: {len(texts)} en {fmt_time(secs)}", 14),
+            self.txt("Guárdalo como canción para pulirlo: las líneas del reto quedan arriba y la base queda puesta. "
+                     "Cuenta para tu racha.", 12, L.muted)], tight=True, spacing=8)
+        self.dialog("¡Reto completado!" if texts else "No se escuchó nada", msg,
+                    [("Otra vez", None)] + ([("Guardar como canción", save)] if texts else []))
+
+    async def fill_leave(self):
+        await self.fill_stop(show=False)
+        self.go("home")
 
     # ================= freestyle =================
     def freestyle_view(self):
@@ -1836,7 +1998,7 @@ class App:
                 safe_update(btn_idea)
             btn_add = ft.TextButton(content=self.txt(f"+ a {self.section}", 12, L.accent, "PoppinsSemi"), on_click=add)
             btn_idea = ft.TextButton(content=self.txt("Idea", 12, L.muted, "PoppinsSemi"), on_click=idea)
-            return self.card(ft.Column([self.rich(line), ft.Row([
+            return self.card(ft.Column([self.rich_text(line, 18), ft.Row([
                 self.txt(f"{count_line_sung(line)} al rapear", 11, L.muted), ft.Container(expand=True), btn_idea, btn_add],
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)], spacing=2), padding=12)
 
@@ -1978,6 +2140,13 @@ async def main(page: ft.Page):
         if screen == "song":
             app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
+    if demo == "fill":
+        async def no_beat(*a, **k):
+            pass
+        app.play_beat = no_beat
+        app.fill_ch["words"][0] = "reloj"
+        FakeSpeech.LINES = ["El reloj no me espera", "corro con la herida abierta"]
+        await app.fill_toggle()
     if demo == "song:live":
         app.screen = "live"
         app.render()

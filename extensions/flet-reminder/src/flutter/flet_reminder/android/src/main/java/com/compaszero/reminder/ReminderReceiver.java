@@ -34,7 +34,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         }
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(ctx, CHANNEL) : new Notification.Builder(ctx);
-        b.setSmallIcon(ctx.getApplicationInfo().icon)
+        int icon = ctx.getResources().getIdentifier("ic_stat_cz", "drawable", ctx.getPackageName());
+        b.setSmallIcon(icon != 0 ? icon : ctx.getApplicationInfo().icon)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new Notification.BigTextStyle().bigText(body))

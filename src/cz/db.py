@@ -176,6 +176,18 @@ class Notebook:
         rows = self.conn.execute("SELECT * FROM bar WHERE song_id IS NULL ORDER BY created_at DESC, id DESC")
         return [Bar(*r) for r in rows]
 
+    @staticmethod
+    def idea_kind(bar: "Bar") -> str:
+        """'armada' (barras, versos, varias líneas) o 'suelta' (una frase corta, una rima)."""
+        if bar.section in ("armada", "suelta"):
+            return bar.section
+        t = bar.text.strip()
+        return "armada" if "\n" in t or len(t.split()) > 8 else "suelta"
+
+    def set_idea_kind(self, bar_id: int, kind: str):
+        with self.conn:
+            self.conn.execute("UPDATE bar SET section = ? WHERE id = ? AND song_id IS NULL", (kind, bar_id))
+
     def add_bar(self, text: str, song_id: int | None = None, section: str = "") -> int | None:
         if not text.strip():
             return None

@@ -392,22 +392,90 @@ class App:
     def ideas_tab(self):
         L = self.L
         ideas, notes = self.nb.ideas(), self.nb.voice_notes()
-        rec_label = "Detener nota de voz" if self.recording_note else "Grabar nota de voz"
-        items = [self.button(rec_label, lambda e: self.page.run_task(self.toggle_voice_note), icon="voz")]
-        if notes:
-            items.append(self.marker("Notas de voz", 16))
-            items += [self.take_card(t) for t in notes]
-        if ideas:
-            items.append(self.marker("Ideas sueltas", 16))
-            items += [self.bar_row(b, lambda b: self.idea_sheet(b)) for b in ideas]
-        if not ideas and not notes:
-            items.append(ft.Container(self.txt("Anota frases sueltas o graba una nota de voz.\nLuego muévelas a una canción.",
-                                               14, L.muted, text_align=ft.TextAlign.CENTER), padding=30,
-                                      alignment=ft.Alignment.CENTER))
-        lst = ft.ListView(items, spacing=10, padding=ft.Padding.only(left=16, top=6, right=16, bottom=10), expand=True)
-        comp = self.composer("Escribe una barra…", lambda t: (self.nb.add_bar(t), self.render()),
-                             context=lambda: ideas[0].text if ideas else "")
-        return ft.Column([lst, comp], spacing=0, expand=True)
+        mode = getattr(self, "ideas_mode", "armada")
+        armadas = [b for b in ideas if self.nb.idea_kind(b) == "armada"]
+        sueltas = [b for b in ideas if self.nb.idea_kind(b) == "suelta"]
+
+        def set_mode(m):
+            self.ideas_mode = m
+            self.render()
+        tabs = ft.Container(ft.Row([self.chip(f"Barras y versos · {len(armadas)}", mode == "armada", lambda e: set_mode("armada")),
+                                    self.chip(f"Al aire · {len(sueltas)}", mode == "suelta", lambda e: set_mode("suelta"))],
+                                   spacing=8, alignment=ft.MainAxisAlignment.CENTER),
+                            padding=ft.Padding.only(top=6, bottom=2))
+        if mode == "suelta":
+            body = self.ideas_cloud(sueltas)
+            hint = "Una frase, una rima, una palabra…"
+        else:
+            rec_label = "Detener nota de voz" if self.recording_note else "Grabar nota de voz"
+            items = [self.button(rec_label, lambda e: self.page.run_task(self.toggle_voice_note), icon="voz")]
+            if notes:
+                items.append(self.marker("Notas de voz", 16))
+                items += [self.take_card(t) for t in notes]
+            if armadas:
+                items.append(self.marker("Barras y versos", 16))
+                items += [self.bar_row(b, lambda b: self.idea_sheet(b)) for b in armadas]
+            if not armadas and not notes:
+                items.append(ft.Container(self.txt("Aquí van tus barras y versos armados.\nLas frases cortas vuelan a «Al aire».",
+                                                   14, L.muted, text_align=ft.TextAlign.CENTER), padding=30,
+                                          alignment=ft.Alignment.CENTER))
+            body = ft.ListView(items, spacing=10, padding=ft.Padding.only(left=16, top=6, right=16, bottom=10), expand=True)
+            hint = "Escribe una barra o un verso…"
+
+        def save(t):
+            bid = self.nb.add_bar(t)
+            if bid:
+                self.nb.set_idea_kind(bid, mode)
+            self.render()
+        comp = self.composer(hint, save, context=lambda: ideas[0].text if ideas else "")
+        return ft.Column([tabs, body, comp], spacing=0, expand=True)
+
+    def ideas_cloud(self, ideas):
+        """Ideas sueltas flotando desordenadas, como escritas en el aire."""
+        import random as _r
+        L = self.L
+        if not ideas:
+            return ft.Container(self.txt("Suelta aquí frases cortas, rimas o palabras.\nVan a quedar flotando.", 14, L.muted,
+                                         text_align=ft.TextAlign.CENTER), expand=True, alignment=ft.Alignment.CENTER)
+        width = max(320, min(self.page.width or 400, 700)) - 24
+        fonts = ["Hand", "Hand", "Marker"]
+        colors = [L.text, L.text, L.accent] + RHYME_COLORS[1:5]
+        items, self.cloud_items = [], []
+        y = 14
+        for i, b in enumerate(ideas):
+            rng = _r.Random(b.id * 7919)
+            font = fonts[rng.randrange(len(fonts))]
+            size = rng.choice([16, 18, 20, 22, 26]) if font == "Hand" else rng.choice([15, 17, 19])
+            text = markup.plain(b.text)
+            w = min(width * .8, 30 + len(text) * size * .5)
+            left = rng.uniform(6, max(8, width - w - 6))
+            t = ft.Container(
+                ft.Text(text, size=size, font_family=font, color=colors[rng.randrange(len(colors))],
+                        text_align=ft.TextAlign.CENTER, opacity=rng.uniform(.75, 1)),
+                width=w, left=left, top=y + rng.uniform(-8, 10), rotate=rng.uniform(-.14, .14),
+                on_click=lambda e, b=b: self.idea_sheet(b), padding=6, border_radius=12,
+                offset=ft.Offset(0, 0), animate_offset=ft.Animation(rng.randint(2200, 3600), ft.AnimationCurve.EASE_IN_OUT))
+            t.data = rng.random() * 6.28
+            items.append(t)
+            self.cloud_items.append(t)
+            lines = max(1, int(len(text) * size * .5 / max(w, 1)) + 1)
+            y += lines * size * 1.5 + rng.uniform(12, 34)
+        stack = ft.Stack(items, height=y + 40, width=width)
+        self.page.run_task(self.cloud_float)
+        return ft.ListView([stack], padding=ft.Padding.symmetric(horizontal=12), expand=True)
+
+    async def cloud_float(self):
+        import math
+        k = 0
+        items = list(getattr(self, "cloud_items", []))
+        await asyncio.sleep(.2)
+        while items and mounted(items[0]) and items is not None and items[0] in getattr(self, "cloud_items", []):
+            k += 1
+            for t in items:
+                ph = t.data + k * 1.1
+                t.offset = ft.Offset(math.sin(ph) * .05, math.cos(ph * .8) * .35)
+            safe_update(*items)
+            await asyncio.sleep(2.4)
 
     # ---------- freestyle (lista) ----------
     def freestyle_tab(self):
@@ -775,8 +843,18 @@ class App:
         state = {"section": "Verso"}
 
         def extra(f):
+            other = "suelta" if self.nb.idea_kind(bar) == "armada" else "armada"
+
+            def switch(e):
+                self.page.pop_dialog()
+                self.nb.update_bar(bar.id, f.value)
+                self.nb.set_idea_kind(bar.id, other)
+                self.render()
+                self.snack("Movida a «Al aire»" if other == "suelta" else "Movida a «Barras y versos»")
+            kind_btn = ft.TextButton(content=self.txt("Pasar a «Al aire»" if other == "suelta" else "Pasar a «Barras y versos»",
+                                                      14, L.accent, "PoppinsSemi"), on_click=switch)
             if not songs:
-                return []
+                return [kind_btn]
             row = ft.Row(spacing=6, wrap=True)
 
             def draw():
@@ -790,7 +868,7 @@ class App:
                 self.nb.move_idea(bar.id, sid, state["section"])
                 self.render()
                 self.snack("Idea movida a la canción")
-            return [self.marker("Mover a canción", 15), row] + [
+            return [kind_btn, self.marker("Mover a canción", 15), row] + [
                 ft.TextButton(content=self.txt(f"›  {s.title}", 14, L.text), on_click=lambda e, sid=s.id: move(sid)) for s in songs]
         self.bar_sheet(bar, "Idea", extra, on_save=lambda v: (self.nb.update_bar(bar.id, v), self.render()),
                        on_delete=lambda: (self.nb.delete_bar(bar.id), self.render()))
@@ -2252,6 +2330,11 @@ async def main(page: ft.Page):
                 nb.add_bar(t, sid, sec)
             nb.set_song(sid, status="En progreso", tags="#barrio #noche", beat=beats.list_beats(app.data_dir)[0][1])
             nb.add_bar("Una idea suelta que rima con la luna")
+            for t in ["fuego en la tinta", "corona de cartón", "el eco del metro", "luna / cuna / ninguna", "cicatriz de tiza",
+                      "ser faro sin puerto", "mi barrio en cámara lenta", "humo y promesas", "reloj sin manillas",
+                      "llueve en mi libreta"]:
+                nb.add_bar(t)
+            nb.add_bar("Camino solo por la calle de noche\ncon la capucha y el alma en reproche\nnadie me espera y yo espero el derroche")
             ss = nb.start_session("Boom bap 90 BPM")
             nb.add_line(ss, 2.1, "antes del beat nace la idea")
             nb.add_line(ss, 5.4, "rimo con el alma sin pedir permiso")
@@ -2265,6 +2348,9 @@ async def main(page: ft.Page):
         if screen == "song":
             app.rhyme_kind = os.getenv("CZ_RHYME", "consonante")
     app.render()
+    if demo == "home:aire":
+        app.screen, app.tab, app.ideas_mode = "home", 1, "suelta"
+        app.render()
     if demo == "home:settings":
         app.nb.set_setting("reminder_on", "1")
         app.open_settings()

@@ -518,13 +518,16 @@ class App:
         def draw_rhymes():
             if kind["k"] == "frase":
                 ws = self.rhymes.phrases(text, 3, 24)
+            elif kind["k"] == "calambur":
+                ws = self.rhymes.calambur(text, 20)
             else:
                 lw = last_word(text)
                 ws = self.rhymes.find(lw, kind["k"], 30) if lw else []
             rhymes_row.controls = [self.chip(k2, kind["k"] == k, lambda e, k=k: (kind.update(k=k), draw_rhymes(),
                                                                                  safe_update(rhymes_row)), True)
                                    for k, k2 in [("consonante", "Consonante"), ("asonante", "Asonante"),
-                                                 ("multi", "Multisilábica"), ("frase", "Frase")]] + \
+                                                 ("multisilabica", "Multisilábica"), ("frase", "Frase"),
+                                                 ("calambur", "Calambur")]] + \
                                   [self.rhyme_word(w, lambda e, w=w: add_rhyme(w)) for w in ws] + \
                                   ([] if ws else [self.txt("Sin rimas para esta frase", 12, L.muted)])
 
@@ -835,11 +838,15 @@ class App:
             if self.rhyme_kind:
                 line = t if last_word(t) else context()
                 ws = words(markup.plain(line))[-4:]
-                if self.rhyme_kind == "frase":
+                if self.rhyme_kind in ("frase", "calambur"):
                     targets.controls = []
                     target = " ".join(ws[-3:])
-                    words_ = self.rhymes.phrases(markup.plain(line), 3, 30) if ws else []
-                    label = f"Frases que riman con «{target}»"
+                    if self.rhyme_kind == "frase":
+                        words_ = self.rhymes.phrases(markup.plain(line), 3, 30) if ws else []
+                        label = f"Frases que riman con «{target}»"
+                    else:
+                        words_ = self.rhymes.calambur(markup.plain(line), 20) if ws else []
+                        label = f"Calambures: «{target}» cortado en otras palabras"
                 else:
                     pick = min(self.rhyme_pick, max(len(ws) - 1, 0))
                     target = ws[-1 - pick] if ws else ""
@@ -852,7 +859,9 @@ class App:
                     targets.controls = ([self.txt("Rimar con:", 11, L.muted)] +
                                         [self.chip(w, i == pick, lambda e, i=i: choose(i), small=True)
                                          for i, w in reversed(list(enumerate(reversed(ws))))]) if len(ws) > 1 else []
-                title.value = label if words_ else (f"Sin rimas para «{target}»" if target else "Escribe una palabra para ver rimas")
+                title.value = label if words_ else ((f"No encontré calambures para «{target}»" if self.rhyme_kind == "calambur"
+                                                  else f"Sin rimas para «{target}»") if target else
+                                                 "Escribe una palabra para ver rimas")
                 suggest.controls = [self.rhyme_word(w, lambda e, w=w: insert(w)) for w in words_]
             safe_update(count, rhyme_box)
 

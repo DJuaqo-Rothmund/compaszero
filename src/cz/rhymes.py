@@ -21,7 +21,7 @@ porque pues que quien se sea ser si sin sino sobre son su sus también tan tanto
 qué cómo cuándo dónde quién él tú sí más mí está están estar estoy soy eres somos fue sido hace hizo""".split())
 
 TYPES = {"consonante": "Consonante", "asonante": "Asonante", "multisilabica": "Multisilábica", "cercana": "Cercana"}
-KINDS = dict(TYPES, frase="Frase")  # tipos que ofrece la app (frase se arma combinando palabras)
+KINDS = dict(TYPES, frase="Frase", calambur="Calambur")  # frase y calambur se arman combinando palabras
 
 # rima cercana: consonantes que "suenan parecido" cuentan como iguales
 _NEAR = {"b": "P", "p": "P", "d": "P", "t": "P", "g": "P", "k": "P",
@@ -248,6 +248,8 @@ class RhymeIndex:
     def find(self, word: str, kind: str = "consonante", limit: int = 40) -> list[str]:
         if kind == "frase":
             return self.phrases(word, limit=limit)
+        if kind == "calambur":
+            return self.calambur(word, limit=limit)
         ks = keys(word)
         if not ks or not ks.get(kind):
             return []
@@ -277,6 +279,59 @@ class RhymeIndex:
             if len(out) >= limit:
                 break
         return out
+
+    _CAL_SHORT = ("a y o la el lo le de en es me te se mi tu su un una al del no ni ya yo va da ve ha he "
+                  "las los mis tus sus con sin por que mas pues voy vas son soy hay").split()
+
+    @property
+    def sound_index(self) -> dict:
+        """sonido -> palabras (frecuentes primero) para armar calambures."""
+        if getattr(self, "_sound", None) is None:
+            idx = {}
+            vocab = self.vocab
+            for w in self._CAL_SHORT:
+                idx.setdefault(phonetic(w), []).append(w)
+            for w, r in sorted(self.rank.items(), key=lambda x: x[1]):
+                # solo palabras de diccionario y frecuentes: nada de siglas, nombres ni variantes raras
+                if len(w) < 3 or w in self._CAL_SHORT or w in STOP or w not in vocab and (r > 6000 or w[-1] not in "aeiouánsrldzy" or w in _CAL_EN) or not looks_spanish(w):
+                    continue
+                lst = idx.setdefault(phonetic(w), [])
+                if not lst:  # una sola forma por sonido: la más usada
+                    lst.append(w)
+            self._sound = idx
+        return self._sound
+
+    def calambur(self, text: str, limit: int = 30) -> list[str]:
+        """Calambures: las mismas letras sonando igual pero cortadas en otras palabras.
+        «plátano es» -> «plata no es»; «es conde» -> «esconde». Busca con las últimas 1, 2 y 3 palabras."""
+        ws = [w for w in "".join(c if c.isalpha() else " " for c in text.lower()).split()]
+        if not ws:
+            return []
+        idx, vocab, out = self.sound_index, self.vocab, []
+        for k in (1, 2, 3):
+            if k > len(ws):
+                break
+            orig = tuple(ws[-k:])
+            target = phonetic("".join(orig))
+            if len(target) < 4 or len(target) > 18:
+                continue
+            for parts in _calambur_split(target, idx, orig, max_parts=3 if k < 3 else 4, limit=limit):
+                if max(len(p) for p in parts) < 3 or sum(len(a) <= 2 and len(b) <= 2 for a, b in zip(parts, parts[1:])) > 1 or len(parts[-1]) < 2 or set(parts) & set(orig) and len(set(parts) - set(orig)) < 1:
+                    continue
+                out.append(parts)
+
+        def score(parts):
+            weak = sum(1 for p in parts if p not in vocab and p not in self._CAL_SHORT)
+            return (weak, len(parts), sum(self.rank.get(p, 10 ** 5) for p in parts))
+        seen, final = set(), []
+        for parts in sorted(out, key=score):
+            s = " ".join(parts)
+            # «sin a las» sobra si ya está «a las»
+            if s in seen or any(s.endswith(" " + f) for f in final):
+                continue
+            seen.add(s)
+            final.append(s)
+        return final[:limit]
 
     def phrases(self, line: str, syllables: int = 3, limit: int = 30) -> list[str]:
         """Rimas multisilábicas de frase: palabras o pares «palabra corta + palabra» con las mismas vocales
@@ -326,6 +381,76 @@ class RhymeIndex:
                 seen.add(x)
                 final.append(x)
         return final[:limit]
+
+
+# ---------- calambur ----------
+def phonetic(text: str) -> str:
+    """Cómo suena (español latinoamericano), sin espacios: «plátano es» -> «platanoes», «haya» = «halla» = «aya»."""
+    t = "".join(ACCENTED.get(c, c) for c in text.lower())
+    t = "".join(c for c in t if c.isalpha())
+    out, i = [], 0
+    while i < len(t):
+        c, nx = t[i], t[i + 1] if i + 1 < len(t) else ""
+        if c == "c" and nx == "h":
+            out.append("C"); i += 2; continue
+        if c == "h":
+            i += 1; continue
+        if c == "q" and nx == "u":
+            out.append("k"); i += 2; continue
+        if c == "g" and nx == "u" and i + 2 < len(t) and t[i + 2] in "ei":
+            out.append("g"); i += 2; continue
+        if c == "l" and nx == "l":
+            out.append("y"); i += 2; continue
+        if c == "r" and nx == "r":
+            out.append("r"); i += 2; continue
+        if c == "c":
+            out.append("s" if nx in "ei" else "k")
+        elif c == "g" and nx in "ei":
+            out.append("j")
+        elif c in "zs":
+            out.append("s")
+        elif c == "v":
+            out.append("b")
+        elif c == "w":
+            out.append("u")
+        elif c == "y" and (not nx or nx not in "aeiou"):
+            out.append("i")
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+# palabras frecuentes en subtítulos que no son del español
+_CAL_EN = set("hero hell halo ion lab uma quo vih cor hola okay yes are her his him see sea bye die lie tie pie hey".split())
+
+
+def _calambur_split(target: str, index: dict, original: tuple, max_parts: int = 3, limit: int = 40):
+    """Formas de cortar el sonido `target` en palabras reales distintas a las originales."""
+    n, res = len(target), []
+
+    def go(pos, parts):
+        if len(res) >= limit * 4:
+            return
+        if pos == n:
+            if 2 <= len(parts) or (len(parts) == 1 and len(original) > 1):
+                res.append(tuple(parts))
+            return
+        if len(parts) >= max_parts:
+            return
+        for end in range(n, pos, -1):
+            piece = target[pos:end]
+            for w in index.get(piece, ())[:1]:
+                if len(piece) == 1 and parts and len(parts[-1]) == 1:
+                    continue
+                go(end, parts + [w])
+    go(0, [])
+    out = []
+    for parts in res:
+        if tuple(phonetic(p) for p in parts) == tuple(phonetic(p) for p in original):
+            continue
+        out.append(parts)
+    return out
 
 
 def last_word(text: str) -> str:

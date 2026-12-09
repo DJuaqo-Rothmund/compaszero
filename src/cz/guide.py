@@ -71,6 +71,21 @@ LESSONS = [
         "tool": "rima",
     },
     {
+        "id": "calambur",
+        "title": "Calambur y juegos de palabras",
+        "subtitle": "Mismos sonidos, otro sentido",
+        "body": [
+            "Calambur (o kalambur): juntas o separas las sílabas de otra forma y suena igual pero dice otra cosa. Al rapear no se nota el corte: el oyente escucha las dos lecturas.",
+            "Doble sentido y polisemia: una palabra con dos significados que funcionan a la vez («banco» para sentarse y para la plata).",
+            "Paronomasia: palabras casi iguales con sentido distinto («callado / cayado», «poesía / policía»).",
+            "Aliteración: repetir un sonido para darle golpe a la barra («ruge el rap con rabia en la ruta»).",
+            "En la app: elige «Calambur» en Rimas y te propone cortes del final de tu barra. Musa tiene el modo «Juegos de palabras».",
+        ],
+        "examples": ["*Plátano es* / *plata no es*", "*Yo lo coloco* / *yo loco, loco*", "*A la mesa* / *Alameda*",
+                     "Callado como un *cayado*: me sostengo solo"],
+        "tool": None,
+    },
+    {
         "id": "interna",
         "title": "Rima interna",
         "subtitle": "Rimas dentro de la misma barra",

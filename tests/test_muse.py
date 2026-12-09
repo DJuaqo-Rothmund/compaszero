@@ -72,3 +72,12 @@ def test_reminder_items():
     items = I.reminder_items(datetime.date.today(), 19, days=14)
     assert 13 <= len(items) <= 14 and all("usa:" in i["title"] for i in items)
     assert items == sorted(items, key=lambda i: i["at"]) and len({i["body"] for i in items}) > 5
+
+
+def test_calambur():
+    from cz.rhymes import RhymeIndex, phonetic
+    r = RhymeIndex()
+    assert phonetic("halla") == phonetic("aya") and phonetic("vaca") == phonetic("baca")
+    assert "plata no es" in r.calambur("plátano es")
+    assert "es conde" in r.calambur("esconde")
+    assert r.calambur("") == []

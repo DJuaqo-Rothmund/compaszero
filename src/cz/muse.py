@@ -28,6 +28,10 @@ MODES = {
                            "o giro inesperado, que rimen con la barra anterior."),
     "interna": ("Rima interna", "Reescribe la barra elegida de {n} formas con más rimas internas (asonantes que caigan "
                                 "en los tiempos fuertes), manteniendo la idea y un largo similar."),
+    "juego": ("Juegos de palabras", "Escribe {n} barras que continúen el verso usando recursos: calambur (mismos sonidos "
+                                    "cortados en otras palabras, «plátano es / plata no es»), doble sentido, paronomasia "
+                                    "(palabras casi iguales: «cayado / callado»), polisemia y aliteración. Usa buscar_calambur. "
+                                    "Cada barra debe tener al menos un recurso que se note al rapearla."),
     "ideas": ("Lluvia de ideas", "Propón {n} ideas para barras sobre el tema: imágenes, metáforas, comparaciones y "
                                  "dobles sentidos, cada una ya escrita como una barra."),
 }
@@ -37,6 +41,8 @@ SYSTEM = (
     "Ayudas a escribir barras con rimas complejas que aporten: imágenes concretas, metáforas propias, "
     "dobles sentidos, multisilábicas y rimas internas. Evitas clichés (amor/dolor, corazón/razón) y relleno. "
     "Respetas la voz, el tema y el vocabulario del autor; no lo corriges ni moralizas. "
+    "Usa recursos que eleven la barra cuando aporten: calambur (mismos sonidos cortados en otras palabras), doble sentido, "
+    "paronomasia, polisemia, aliteración, antítesis, metáfora y punchline; nunca los fuerces si suenan mal al rapear. "
     "Antes de responder usa las herramientas: busca rimas reales con buscar_rimas o rimas_de_frase "
     "y verifica la métrica con contar_silabas, ajustando hasta que el largo encaje. "
     "Respuesta final: SOLO las barras, una por línea, sin numerar, sin comillas ni explicaciones."
@@ -48,10 +54,13 @@ def _tools():
     return [{"functionDeclarations": [
         {"name": "buscar_rimas", "description": "Palabras del diccionario que riman con una palabra.",
          "parameters": {"type": "OBJECT", "properties": {
-             "palabra": s, "tipo": {"type": "STRING", "enum": ["consonante", "asonante", "multi", "cercana"]}},
+             "palabra": s, "tipo": {"type": "STRING", "enum": ["consonante", "asonante", "multisilabica", "cercana"]}},
              "required": ["palabra", "tipo"]}},
         {"name": "rimas_de_frase", "description": "Frases de 2 palabras que repiten las vocales y el acento del final de una barra.",
          "parameters": {"type": "OBJECT", "properties": {"barra": s}, "required": ["barra"]}},
+        {"name": "buscar_calambur", "description": "Calambures: el sonido de las últimas palabras de una frase cortado en "
+                                                   "otras palabras reales (plátano es -> plata no es).",
+         "parameters": {"type": "OBJECT", "properties": {"frase": s}, "required": ["frase"]}},
         {"name": "contar_silabas", "description": "Cuenta sílabas de varias barras: gramaticales y al rapear (con sinalefa).",
          "parameters": {"type": "OBJECT", "properties": {"barras": {"type": "ARRAY", "items": s}}, "required": ["barras"]}},
     ]}]
@@ -117,6 +126,8 @@ class Muse:
             return {"rimas": self.rhymes.find(str(args.get("palabra", "")), args.get("tipo", "consonante"), 30)}
         if name == "rimas_de_frase":
             return {"frases": self.rhymes.phrases(str(args.get("barra", "")), 3, 25)}
+        if name == "buscar_calambur":
+            return {"calambures": self.rhymes.calambur(str(args.get("frase", "")), 20)}
         if name == "contar_silabas":
             return {"conteo": [{"barra": b, "silabas": count_line(b), "al_rapear": count_line_sung(b)}
                                for b in (args.get("barras") or [])[:12]]}

@@ -65,6 +65,17 @@ public class ReminderPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
                         result.success(enabled());
                     }
                     return;
+                case "open_app":
+                    String pkg = call.argument("package");
+                    android.content.Intent launch = pkg == null ? null : ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+                    if (launch == null) {
+                        result.success(false);
+                        return;
+                    }
+                    launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(launch);
+                    result.success(true);
+                    return;
                 case "cancel_all":
                     Store.cancelAll(ctx);
                     Store.save(ctx, new JSONArray());

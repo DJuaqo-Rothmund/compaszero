@@ -1507,6 +1507,7 @@ class App:
         safe_update(self.fill_wchips)
 
     FLOW_MUSIC_URL = "https://flowmusic.app"
+    FLOW_MUSIC_APP = "com.google.android.apps.labs.reuben"
 
     def beat_prompt_sheet(self, seed=0):
         L = self.L
@@ -1518,7 +1519,16 @@ class App:
 
         async def open_flow(e):
             await ft.Clipboard().set(d["prompt"])
-            await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL)
+            opened = False
+            if self.reminder:
+                try:
+                    opened = await self.reminder.open_app(self.FLOW_MUSIC_APP)
+                except Exception:
+                    opened = False
+            if opened:
+                self.snack("Prompt copiado: pégalo en Flow Music")
+            else:
+                await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL)
 
         async def upload(e):
             path = await self.pick_audio("Elige la pista que descargaste de Flow Music", d["name"])

@@ -17,3 +17,7 @@ class Reminder(ft.Service):
 
     async def cancel_all(self):
         await self._invoke_method("cancel_all")
+
+    async def open_app(self, package: str) -> bool:
+        """Abre otra app instalada por su identificador. Devuelve False si no está instalada."""
+        return bool(await self._invoke_method("open_app", {"package": package}))

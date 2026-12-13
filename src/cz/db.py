@@ -188,12 +188,21 @@ class Notebook:
         with self.conn:
             self.conn.execute("UPDATE bar SET section = ? WHERE id = ? AND song_id IS NULL", (kind, bar_id))
 
-    def add_bar(self, text: str, song_id: int | None = None, section: str = "") -> int | None:
+    def add_bar(self, text: str, song_id: int | None = None, section: str = "", after_id: int | None = None) -> int | None:
+        """after_id: inserta justo después de esa barra (entre ella y la siguiente)."""
         if not text.strip():
             return None
+        when = time.time()
+        if after_id is not None and song_id is not None:
+            ref = self.conn.execute("SELECT created_at, section FROM bar WHERE id = ?", (after_id,)).fetchone()
+            if ref:
+                nxt = self.conn.execute("SELECT MIN(created_at) FROM bar WHERE song_id = ? AND created_at > ?",
+                                        (song_id, ref[0])).fetchone()[0]
+                when = (ref[0] + nxt) / 2 if nxt is not None else max(when, ref[0] + 1e-3)
+                section = ref[1]
         with self.conn:
             cur = self.conn.execute("INSERT INTO bar (song_id, section, text, created_at) VALUES (?, ?, ?, ?)",
-                                    (song_id, section, text.strip(), time.time()))
+                                    (song_id, section, text.strip(), when))
             self._touch(song_id)
         return cur.lastrowid
 

@@ -218,8 +218,10 @@ class App:
         return ft.Container(ft.Row(left + [center] + (actions or []), vertical_alignment=ft.CrossAxisAlignment.CENTER),
                             padding=ft.Padding.only(left=6, right=6, top=4, bottom=2))
 
-    def snack(self, msg):
-        self.page.show_dialog(ft.SnackBar(self.txt(msg, 14, "#FFFFFF"), bgcolor="#1E1E1E", duration=2500))
+    def snack(self, msg, action=None, on_action=None):
+        self.page.show_dialog(ft.SnackBar(self.txt(msg, 14, "#FFFFFF"), bgcolor="#1E1E1E",
+                                          duration=4000 if action else 2500,
+                                          action=ft.SnackBarAction(label=action, on_click=on_action) if action else None))
 
     # ================= render =================
     def background(self):
@@ -1036,7 +1038,7 @@ class App:
                              expand=True, on_click=lambda e: self.rename(song))
         top = ft.Container(ft.Row([self.icon_btn("back", lambda e: self.go("home")), title,
                                    self.icon_btn("voz", lambda e: self.go("live"), tooltip="Modo audio"),
-                                   self.muse_icon(lambda e: self.muse_sheet(song)),
+                                   self.muse_wand(song),
                                    self.icon_btn("mas", lambda e: self.song_menu(song))],
                                   vertical_alignment=ft.CrossAxisAlignment.CENTER), padding=ft.Padding.only(left=6, top=4, right=6, bottom=2))
         bars = self.nb.bars(song.id)
@@ -1058,7 +1060,7 @@ class App:
                 n = len(groups[name])
                 items.append(ft.Row([self.marker(name, 18), self.txt(f"{n} compases ≈ {fmt_time(n * spb)}", 11, L.muted)],
                                     vertical_alignment=ft.CrossAxisAlignment.END, spacing=10))
-                items += [self.bar_row(b, self.edit_bar, colors.get(b.id)) for b in groups[name]]
+                items += [self.wand_target(song, b, self.bar_row(b, self.bar_tap, colors.get(b.id))) for b in groups[name]]
         takes = self.nb.takes(song.id)
         if takes:
             items.append(self.marker("Tomas", 18))
@@ -1137,6 +1139,12 @@ class App:
             except Exception:
                 pass
         self.beat_playing = None
+
+    def bar_tap(self, bar):
+        if getattr(self, "wand_armed", False):
+            self.wand_armed = False
+            return self.wand_menu(self.nb.song(bar.song_id), bar)
+        self.edit_bar(bar)
 
     def edit_bar(self, bar):
         self.bar_sheet(bar, "Editar barra", on_save=lambda v: (self.nb.update_bar(bar.id, v), self.render()),
@@ -1572,10 +1580,93 @@ class App:
             ft.Row([self.button("Copiar prompt", copy, primary=False, expand=True, height=44),
                     self.button("Abrir Flow Music", open_flow, expand=True, height=44)], spacing=8),
             ft.Row([self.button("Subir la pista", upload, expand=True, height=44)]),
-            ft.Row([ft.TextButton(content=self.txt("Otra idea", 13, L.accent, "PoppinsSemi"), on_click=other)],
+            ft.Row([ft.TextButton(content=self.txt("Otra idea", 13, L.accent, "PoppinsSemi"), on_click=other),
+                    ft.TextButton(content=self.txt("Crear la mía ›", 13, L.accent, "PoppinsSemi"),
+                                  on_click=lambda e: (self.page.pop_dialog(), self.beat_builder_sheet()))],
                    alignment=ft.MainAxisAlignment.CENTER),
             self.txt(f"Se guardará como «{d['name']}»: así la app sabe sus BPM.", 11, L.muted)],
             spacing=12, tight=True))
+
+    async def flow_open(self, prompt):
+        await ft.Clipboard().set(prompt)
+        res = "no:solo en Android"
+        if self.reminder:
+            try:
+                res = await self.reminder.open_app(self.FLOW_MUSIC_APP, self.FLOW_MUSIC_URL)
+            except Exception as ex:
+                res = f"no:{ex}"
+        if res.startswith("ok"):
+            self.snack("Prompt copiado: pégalo en Flow Music")
+        else:
+            self.snack(f"No pude abrir la app de Flow Music ({res[3:]}). Abro la web; el prompt ya está copiado.")
+            await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL, mode=ft.LaunchMode.EXTERNAL_APPLICATION)
+
+    def beat_builder_sheet(self, idea=""):
+        """Creador de prompts: el usuario da ideas básicas y la app arma el prompt para Flow Music."""
+        L = self.L
+        st = {"d": inspiration.custom_beat_prompt(idea)}
+        field = self.field("¿Cómo quieres tu pista?", idea, multiline=True,
+                           hint="Ej.: romántica con saxofón · trap oscuro con violín 140 · chill de lluvia con piano")
+        summary = self.txt("", 15, L.text, "PoppinsMedium")
+        prompt = ft.Text("", selectable=True, size=12, font_family="Mono", color=L.text)
+        bpm_txt = self.txt("", 12, L.muted)
+        st["bpm"] = None
+        slider = ft.Slider(min=60, max=170, divisions=110, value=st["d"]["bpm"], active_color=L.accent,
+                           on_change=lambda e: set_bpm(int(e.control.value)))
+
+        def refresh(*_):
+            st["d"] = d = inspiration.custom_beat_prompt(field.value or "", st["bpm"])
+            summary.value, prompt.value = d["summary"], d["prompt"]
+            bpm_txt.value = f"Tempo: {d['bpm']} BPM" + ("" if st["bpm"] else " (automático según el estilo)")
+            if not st["bpm"]:
+                slider.value = d["bpm"]
+            safe_update(summary, prompt, bpm_txt, slider)
+
+        def set_bpm(v):
+            st["bpm"] = v
+            refresh()
+        field.on_change = refresh
+
+        def add_word(w):
+            field.value = ((field.value or "").rstrip() + (" " if field.value else "") + w).strip()
+            safe_update(field)
+            refresh()
+
+        def group(title, words):
+            return ft.Column([self.txt(title, 12, L.muted), ft.Row(
+                [self.chip(w, False, lambda e, w=w: add_word(w), small=True) for w in words],
+                scroll=ft.ScrollMode.AUTO, spacing=6)], spacing=4)
+
+        async def copy(e):
+            await ft.Clipboard().set(st["d"]["prompt"])
+            self.snack("Prompt copiado: pégalo en Flow Music")
+
+        async def upload(e):
+            d = st["d"]
+            path = await self.pick_audio("Elige la pista que descargaste de Flow Music", d["name"])
+            if path:
+                self.fs_beat = path
+                self.page.pop_dialog()
+                self.snack(f"Pista «{d['name']}» guardada: está en Freestyle, el reto y la radio")
+                self.render()
+        refresh()
+        self.sheet(ft.Column([
+            ft.Row([ft.Icon(ft.Icons.TUNE, color=L.accent), self.txt("Crea tu pista", 20, font="PoppinsSemi")], spacing=8),
+            self.txt("Escribe la idea con tus palabras; la app la convierte en un prompt detallado para Flow Music.", 12, L.muted),
+            field,
+            group("Estilo", ["boom bap", "trap", "lo-fi", "drill", "jazz", "R&B", "cumbia", "funk", "rock", "old school"]),
+            group("Clima", ["romántica", "triste", "oscura", "épica", "chill", "nocturna", "alegre", "callejera", "misteriosa"]),
+            group("Instrumentos", ["saxofón", "piano", "guitarra", "violín", "trompeta", "charango", "sinte", "808",
+                                   "rhodes", "flauta", "acordeón", "coros"]),
+            ft.Column([bpm_txt, slider], spacing=0),
+            summary,
+            ft.Container(prompt, bgcolor=L.surface2, border_radius=14, padding=12),
+            ft.Row([self.button("Copiar prompt", copy, primary=False, expand=True, height=44),
+                    self.button("Abrir Flow Music", lambda e: self.page.run_task(self.flow_open, st["d"]["prompt"]),
+                                expand=True, height=44)], spacing=8),
+            ft.Row([self.button("Subir la pista", upload, expand=True, height=44)]),
+            self.txt("Se guarda con su nombre y BPM, así el contador de compases cuadra.", 11, L.muted)],
+            spacing=12, tight=True, scroll=ft.ScrollMode.AUTO))
 
     async def fill_toggle(self):
         if self.fill_running:
@@ -1684,7 +1775,9 @@ class App:
         words_chip = self.chip("Palabras al azar", self.fs_words,
                                lambda e: (setattr(self, "fs_words", not self.fs_words), self.render()), True)
         top = self.header("Freestyle", back=lambda e: self.page.run_task(self.fs_leave),
-                          actions=[self.icon_btn("descubrir", lambda e: self.go("discover")),
+                          actions=[ft.IconButton(ft.Icons.TUNE, icon_color=L.text, tooltip="Crear pista con Flow Music",
+                                                 on_click=lambda e: self.beat_builder_sheet()),
+                                   self.icon_btn("descubrir", lambda e: self.go("discover")),
                                    self.icon_btn("importar", lambda e: self.page.run_task(self.import_beat))])
         return ft.Column([
             top, ft.Container(chips, padding=ft.Padding.symmetric(vertical=0, horizontal=16)), ft.Container(credit, padding=ft.Padding.symmetric(vertical=2, horizontal=18)),
@@ -2143,6 +2236,8 @@ class App:
                                 expand=True, height=44)], spacing=8),
             *rows,
             ft.TextButton(content=self.txt("Abrir HHGroups en el navegador", 13, L.accent), on_click=hhgroups),
+            ft.TextButton(content=self.txt("Crear mi propia pista con Flow Music ›", 13, L.accent),
+                          on_click=lambda e: (self.page.pop_dialog(), self.beat_builder_sheet())),
             self.txt("Lo que descargues de otros sitios lo agregas en Freestyle, con el botón Importar.", 11, L.muted)],
             spacing=8, tight=True))
 
@@ -2380,11 +2475,90 @@ class App:
         self.page.run_task(pulse)
         return glow
 
-    def muse_sheet(self, song):
+    # ---------- varita de Musa: arrastrar el destello hasta un verso ----------
+    def muse_wand(self, song):
         L = self.L
-        bars = [markup.plain(b.text) for b in self.nb.bars(song.id) if not b.text.strip().startswith("~")]
-        st = {"mode": "seguir" if bars else "ideas", "busy": False}
-        focus = self.field("Barra elegida", bars[-1] if bars else "")
+        self.wand_armed = False
+
+        def tap(e):
+            if not self.nb.bars(song.id):
+                return self.muse_sheet(song)
+            self.wand_armed = not self.wand_armed
+            if self.wand_armed:
+                self.snack("Varita lista: toca un verso (o arrastra el destello hasta él)",
+                           action="Musa general", on_action=lambda e: (setattr(self, "wand_armed", False), self.muse_sheet(song)))
+        feedback = ft.Container(ft.ShaderMask(content=ft.Icon(ft.Icons.AUTO_FIX_HIGH, size=40, color="#FFFFFF"),
+                                              shader=ft.LinearGradient(colors=self.MUSE_GRADIENT), blend_mode=ft.BlendMode.SRC_IN),
+                                padding=8, border_radius=40, bgcolor=W(.35, "#000000"),
+                                shadow=ft.BoxShadow(blur_radius=26, spread_radius=2, color=W(.7, "#FF9BE3")))
+        return ft.Draggable(group="musa", content=self.muse_icon(tap),
+                            content_when_dragging=ft.Container(ft.Icon(ft.Icons.AUTO_AWESOME, size=26, color=W(.3, L.muted)), padding=10),
+                            content_feedback=feedback)
+
+    def wand_target(self, song, bar, row):
+        L = self.L
+        box = ft.Container(row, border_radius=18, animate=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
+                           animate_scale=ft.Animation(180, ft.AnimationCurve.EASE_OUT), scale=1.0)
+
+        def glow(on):
+            box.scale = 1.03 if on else 1.0
+            box.shadow = ft.BoxShadow(blur_radius=24, spread_radius=1, color=W(.65, "#FF9BE3")) if on else None
+            box.border = ft.Border.all(2, "#FF9BE3") if on else None
+            safe_update(box)
+
+        def accept(e):
+            glow(False)
+            self.wand_armed = False
+            self.wand_menu(song, bar)
+        return ft.DragTarget(group="musa", content=box, on_will_accept=lambda e: glow(True),
+                             on_leave=lambda e: glow(False), on_accept=accept)
+
+    WAND_ACTIONS = [  # (modo, título, explicación, acción con el resultado)
+        ("seguir", "Continuar desde aquí", "Barras que siguen a este verso", "insert"),
+        ("entre", "Entrelínea", "Una barra que va entre este verso y el siguiente", "insert"),
+        ("multi", "Multisilábicas", "Barras que rimen multisilábico con este final", "insert"),
+        ("punch", "Punchline", "Un remate fuerte para cerrar aquí", "insert"),
+        ("juego", "Juego de palabras", "Calambur, doble sentido, paronomasia…", "insert"),
+        ("interna", "Más rima interna", "Este mismo verso con más rimas dentro", "replace"),
+        ("reescribir", "Reescribir", "Mejorar este verso sin cambiar la idea", "replace"),
+    ]
+
+    def wand_menu(self, song, bar):
+        L = self.L
+        icons = {"seguir": ft.Icons.EAST, "entre": ft.Icons.VERTICAL_ALIGN_CENTER, "multi": ft.Icons.LIBRARY_MUSIC,
+                 "punch": ft.Icons.BOLT, "juego": ft.Icons.EXTENSION, "interna": ft.Icons.GRAIN, "reescribir": ft.Icons.AUTO_FIX_HIGH}
+
+        def pick(mode, how):
+            self.page.pop_dialog()
+            self.muse_sheet(song, mode=mode, target=bar, how=how)
+        rows = [ft.Container(ft.Row([
+            ft.Container(ft.Icon(icons[m], size=20, color=L.accent), width=38, height=38, border_radius=19,
+                         bgcolor=W(.12, L.accent), alignment=ft.Alignment.CENTER),
+            ft.Column([self.txt(t, 15, font="PoppinsSemi"), self.txt(d, 11, L.muted)], spacing=0, expand=True)],
+            spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(vertical=8, horizontal=6), border_radius=14, ink=True,
+            on_click=lambda e, m=m, h=h: pick(m, h)) for m, t, d, h in self.WAND_ACTIONS]
+        self.sheet(ft.Column([
+            ft.Row([self.muse_icon(None, 26), self.txt("¿Qué hacemos con este verso?", 17, font="PoppinsSemi", expand=True)],
+                   spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Container(self.rich_text(markup.plain(bar.text), 19), padding=12, border_radius=14,
+                         bgcolor=W(.06, L.accent), border=ft.Border.all(1, W(.35, L.accent))),
+            *rows,
+            ft.TextButton(content=self.txt("Editar el verso yo mismo", 13, L.muted, "PoppinsSemi"),
+                          on_click=lambda e: (self.page.pop_dialog(), self.edit_bar(bar)))], spacing=4, tight=True,
+            scroll=ft.ScrollMode.AUTO))
+
+    def muse_sheet(self, song, mode=None, target=None, how="insert"):
+        L = self.L
+        all_bars = [b for b in self.nb.bars(song.id) if not b.text.strip().startswith("~")]
+        after = ""
+        if target is not None:
+            idx = next((i for i, b in enumerate(all_bars) if b.id == target.id), len(all_bars) - 1)
+            after = markup.plain(all_bars[idx + 1].text) if idx + 1 < len(all_bars) else ""
+            all_bars = all_bars[:idx + 1]
+        bars = [markup.plain(b.text) for b in all_bars]
+        st = {"mode": mode or ("seguir" if bars else "ideas"), "busy": False, "anchor": target.id if target else None}
+        focus = self.field("Barra elegida", markup.plain(target.text) if target else (bars[-1] if bars else ""))
         theme = self.field("Tema", song.tags or song.title)
         extra = self.field("Indicaciones (opcional)", hint="Ej.: más oscuro, que rime en a-o, doble sentido con «calle»")
         modes = ft.Row(spacing=6, wrap=True, run_spacing=6)
@@ -2399,7 +2573,7 @@ class App:
 
         def draw_modes():
             modes.controls = [self.chip(MODES[k][0], st["mode"] == k, lambda e, k=k: set_mode(k), small=True) for k in MODES]
-            focus.visible = st["mode"] in ("multi", "interna")
+            focus.visible = st["mode"] in ("multi", "interna", "entre", "reescribir") or target is not None
             theme.visible = st["mode"] == "ideas"
 
         def set_mode(k):
@@ -2408,10 +2582,19 @@ class App:
             safe_update(modes, focus, theme)
 
         def result_card(line):
+            replace = target is not None and MODES[st["mode"]] and st["mode"] in ("interna", "reescribir")
+
             def add(e):
-                self.nb.add_bar(line, song.id, self.section)
+                if replace:
+                    self.nb.update_bar(target.id, line)
+                    self.snack("Verso reemplazado")
+                elif st["anchor"] is not None:
+                    st["anchor"] = self.nb.add_bar(line, song.id, after_id=st["anchor"])  # encadena en orden
+                    self.snack("Barra insertada")
+                else:
+                    self.nb.add_bar(line, song.id, self.section)
+                    self.snack("Barra agregada")
                 btn_add.disabled = True
-                self.snack("Barra agregada")
                 safe_update(btn_add)
                 self.render()
 
@@ -2420,7 +2603,8 @@ class App:
                 btn_idea.disabled = True
                 self.snack("Guardada en Ideas")
                 safe_update(btn_idea)
-            btn_add = ft.TextButton(content=self.txt(f"+ a {self.section}", 12, L.accent, "PoppinsSemi"), on_click=add)
+            label = "Reemplazar" if replace else ("+ Insertar aquí" if st["anchor"] is not None else f"+ a {self.section}")
+            btn_add = ft.TextButton(content=self.txt(label, 12, L.accent, "PoppinsSemi"), on_click=add)
             btn_idea = ft.TextButton(content=self.txt("Idea", 12, L.muted, "PoppinsSemi"), on_click=idea)
             return self.card(ft.Column([self.rich_text(line, 18), ft.Row([
                 self.txt(f"{count_line_sung(line)} al rapear", 11, L.muted), ft.Container(expand=True), btn_idea, btn_add],
@@ -2439,7 +2623,8 @@ class App:
             status.value = st["phase"]
             safe_update(ring, status, stop_btn, live_box)
             text = self.muse.prompt(st["mode"], bars, focus.value if focus.visible else "",
-                                    theme.value if theme.visible else "", 4, (extra.value or "").strip())
+                                    theme.value if theme.visible else "", 4, (extra.value or "").strip(),
+                                    after if st["mode"] in ("entre", "seguir") else "")
             self.nb.count_request("Gemini")
 
             def progress(kind, value):
@@ -2483,6 +2668,8 @@ class App:
             self.txt("Rápido: escribe en vivo en segundos. Pro: revisa rimas y sílabas, tarda más.", 11, L.muted),
             ft.Row([ring, ft.Container(status, expand=True), stop_btn], spacing=8,
                    vertical_alignment=ft.CrossAxisAlignment.CENTER), live_box, results], spacing=12, tight=True))
+        if target is not None:  # la varita ya dijo qué hacer: empieza al tiro
+            run("flash")
 
     # ================= ajustes =================
     def open_settings(self):
@@ -2635,7 +2822,18 @@ async def main(page: ft.Page):
             app.muse._stream = fake_stream
         app.screen = "song"
         app.render()
-        app.muse_sheet(app.nb.song(app.song_id))
+        if demo == "song:muse":
+            app.muse_sheet(app.nb.song(app.song_id))
+    if demo == "home:builder":
+        app.beat_builder_sheet("romántica con saxofón")
+    if demo in ("song:wand", "song:wandrun"):
+        app.screen = "song"
+        app.render()
+        b = app.nb.bars(app.song_id)[1]
+        if demo == "song:wand":
+            app.wand_menu(app.nb.song(app.song_id), b)
+        else:
+            app.muse_sheet(app.nb.song(app.song_id), mode="entre", target=b)
 
 
 if __name__ == "__main__":

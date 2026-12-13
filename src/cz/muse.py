@@ -32,6 +32,10 @@ MODES = {
                                     "cortados en otras palabras, «plátano es / plata no es»), doble sentido, paronomasia "
                                     "(palabras casi iguales: «cayado / callado»), polisemia y aliteración. Usa buscar_calambur. "
                                     "Cada barra debe tener al menos un recurso que se note al rapearla."),
+    "entre": ("Entrelínea", "Escribe {n} opciones de una barra que vaya ENTRE la barra elegida y la barra siguiente: "
+                            "que conecte la idea de ambas, rime con la elegida y deje servida la siguiente."),
+    "reescribir": ("Reescribir", "Reescribe la barra elegida de {n} formas mejores: imagen más concreta, mejor rima final "
+                                 "y fluidez al rapear, manteniendo la idea y un largo similar."),
     "ideas": ("Lluvia de ideas", "Propón {n} ideas para barras sobre el tema: imágenes, metáforas, comparaciones y "
                                  "dobles sentidos, cada una ya escrita como una barra."),
 }
@@ -134,7 +138,7 @@ class Muse:
         return {"error": "herramienta desconocida"}
 
     # ---------- pedido ----------
-    def prompt(self, mode, bars, focus="", theme="", n=4, extra=""):
+    def prompt(self, mode, bars, focus="", theme="", n=4, extra="", after=""):
         task = MODES[mode][1].format(n=n)
         ctx = "\n".join(bars[-16:]) if bars else "(todavía no hay barras)"
         sung = [count_line_sung(b) for b in bars[-8:] if b.strip()]
@@ -142,6 +146,8 @@ class Muse:
         parts = [f"Tarea: {task}", f"Barras del autor hasta ahora:\n{ctx}"]
         if focus:
             parts.append(f"Barra elegida: {focus}")
+        if after:
+            parts.append(f"Barra siguiente: {after}")
         if theme:
             parts.append(f"Tema: {theme}")
         if avg:

@@ -121,3 +121,20 @@ def test_calambur():
     assert "plata no es" in r.calambur("plátano es")
     assert "es conde" in r.calambur("esconde")
     assert r.calambur("") == []
+
+
+def test_insert_after(tmp_path):
+    from cz.db import Notebook
+    nb = Notebook(str(tmp_path / "n.db"))
+    sid = nb.create_song("x")
+    a = nb.add_bar("uno", sid); nb.add_bar("tres", sid)
+    nb.add_bar("dos", sid, after_id=a)
+    assert [b.text for b in nb.bars(sid)] == ["uno", "dos", "tres"]
+
+
+def test_custom_beat_prompt():
+    from cz.inspiration import custom_beat_prompt
+    d = custom_beat_prompt("romántico con saxofón")
+    assert "saxophone" in d["prompt"] and "romantic" in d["prompt"] and "NO vocals" in d["prompt"]
+    assert custom_beat_prompt("trap oscuro 140")["bpm"] == 140
+    assert custom_beat_prompt("algo", bpm=90)["name"].endswith("90 BPM")

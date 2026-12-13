@@ -1,6 +1,7 @@
 """Reto diario, banco de temas y palabras para el freestyle."""
 import datetime
 import random
+import re
 
 TEMAS = [
     "Una calle que te vio crecer", "Lo que nunca le dijiste a tu viejo", "El primer beat que te voló la cabeza",
@@ -153,3 +154,108 @@ def reminder_items(start: datetime.date, hour: int, days: int = 14, minute: int 
         if len(out) >= days:
             break
     return out
+
+
+# ---------- creador de prompts de pista (ideas del usuario → prompt para Flow Music) ----------
+import unicodedata as _ud
+
+
+def _norm(t):
+    return "".join(c for c in _ud.normalize("NFD", (t or "").lower()) if _ud.category(c) != "Mn")
+
+
+# palabra clave (sin tildes) → (nombre, texto en inglés)
+GENEROS_KW = {
+    "boom bap": "Boom bap", "boombap": "Boom bap", "trap": "Trap", "lofi": "Lo-fi", "lo-fi": "Lo-fi", "lo fi": "Lo-fi",
+    "drill": "Drill", "jazz": "Jazz rap", "old school": "Old school", "oldschool": "Old school",
+    "reggaeton": "Reggaetón oscuro", "dembow": "Reggaetón oscuro", "cinematic": "Cinemático", "cinematico": "Cinemático",
+    "pelicula": "Cinemático",
+}
+_GEN_DESC = {n: (r, d) for n, r, d in ESTILOS_PISTA}
+_GEN_DESC.update({
+    "R&B": ((70, 85), "smooth R&B hip hop beat, soft drums, lush chords"),
+    "Funk": ((96, 108), "funky hip hop groove, live bass, tight drums, wah guitar"),
+    "Cumbia rap": ((92, 100), "cumbia hip hop fusion, guacharaca shaker, cumbia bass, rap drums"),
+    "Rock rap": ((88, 100), "rap rock beat, distorted guitar riffs, live heavy drums"),
+    "Electrónico": ((120, 130), "electronic hip hop beat, punchy synths, sidechain pulse"),
+})
+GENEROS_KW.update({"rnb": "R&B", "r&b": "R&B", "r and b": "R&B", "funk": "Funk", "cumbia": "Cumbia rap",
+                   "rock": "Rock rap", "electronico": "Electrónico", "electronica": "Electrónico", "edm": "Electrónico"})
+CLIMAS_KW = {
+    "romantic": ("romántico", "romantic, warm, intimate, sensual"), "amor": ("romántico", "romantic, tender, warm"),
+    "enamor": ("romántico", "romantic, in love, warm"), "sensual": ("sensual", "sensual, smooth, intimate"),
+    "triste": ("triste", "sad, emotional, heartbroken"), "melancol": ("melancólico", "melancholic, nostalgic"),
+    "nostalg": ("nostálgico", "nostalgic, bittersweet"), "oscur": ("oscuro", "dark, ominous"),
+    "rabi": ("rabioso", "aggressive, angry, raw"), "agresiv": ("agresivo", "aggressive, hard-hitting"),
+    "noche": ("nocturno", "nocturnal, city at night"), "nocturn": ("nocturno", "nocturnal, city at night"),
+    "lluvi": ("lluvioso", "rainy, grey, reflective"), "epic": ("épico", "epic, triumphant"),
+    "motiv": ("motivador", "motivational, uplifting, determined"), "feliz": ("alegre", "happy, joyful, bright"),
+    "alegr": ("alegre", "happy, joyful, bright"), "verano": ("veraniego", "summer vibes, sunny, warm"),
+    "playa": ("playero", "beach vibes, breezy, sunny"), "calle": ("callejero", "gritty street feel, underground"),
+    "barrio": ("de barrio", "gritty neighborhood street feel"), "chill": ("relajado", "chill, relaxed, laid-back"),
+    "relaj": ("relajado", "chill, relaxed, laid-back"), "tranqu": ("tranquilo", "calm, peaceful"),
+    "misteri": ("misterioso", "mysterious, suspenseful"), "tens": ("tenso", "tense, suspenseful"),
+    "guerra": ("bélico", "war-like, marching, intense"), "espacial": ("espacial", "spacey, cosmic, floating"),
+    "sueno": ("onírico", "dreamy, hazy, ethereal"), "sonador": ("onírico", "dreamy, hazy, ethereal"),
+    "fiesta": ("fiestero", "party energy, bouncy"), "introspect": ("introspectivo", "introspective, deep"),
+    "religi": ("espiritual", "spiritual, gospel-like, uplifting"), "espiritual": ("espiritual", "spiritual, uplifting"),
+}
+INSTR_KW = {
+    "saxo": ("saxofón", "smooth saxophone melodies"), "piano": ("piano", "expressive piano chords"),
+    "guitarr": ("guitarra", "guitar melody"), "electrica": ("guitarra eléctrica", "electric guitar licks"),
+    "acustic": ("guitarra acústica", "acoustic guitar fingerpicking"), "violin": ("violín", "emotional violin lines"),
+    "cuerda": ("cuerdas", "orchestral strings"), "chelo": ("chelo", "deep cello lines"), "cello": ("chelo", "deep cello lines"),
+    "trompeta": ("trompeta", "muted jazz trumpet"), "flauta": ("flauta", "airy flute melody"),
+    "charango": ("charango", "andean charango melody"), "quena": ("quena", "andean quena flute"),
+    "zampo": ("zampoña", "andean panpipes"), "acordeon": ("acordeón", "accordion melody"),
+    "rhodes": ("rhodes", "warm rhodes electric piano"), "organo": ("órgano", "soulful hammond organ"),
+    "sinte": ("sintetizador", "analog synth pads"), "synth": ("sintetizador", "analog synth pads"),
+    "808": ("808", "deep booming 808 bass"), "bajo": ("bajo", "groovy bass line"), "contrabajo": ("contrabajo", "upright bass"),
+    "campana": ("campanas", "bell melody"), "arpa": ("arpa", "harp arpeggios"), "marimba": ("marimba", "marimba melody"),
+    "coro": ("coros", "choir pads without lyrics"), "voz": ("voces sampleadas", "chopped vocal chops (no lyrics)"),
+    "soul": ("sample soul", "chopped soul sample (no lyrics)"), "scratch": ("scratches", "DJ scratches"),
+    "vinil": ("vinilo", "vinyl crackle"), "lluvia": ("sonido de lluvia", "rain ambience"),
+    "bongo": ("bongós", "latin bongos and congas"), "conga": ("congas", "latin congas"),
+    "tambor": ("tambores", "tribal drums"), "kalimba": ("kalimba", "kalimba melody"), "sitar": ("sitar", "sitar melody"),
+}
+
+
+def custom_beat_prompt(idea: str, bpm: int | None = None, length_min: int = 2) -> dict:
+    """Convierte las ideas básicas del usuario («romántico con saxofón») en un prompt detallado para Flow Music."""
+    t = " " + _norm(idea) + " "
+    genre = next((g for k, g in GENEROS_KW.items() if k in t), None)
+    climas, instr = [], []
+    for k, v in CLIMAS_KW.items():
+        if k in t and v not in climas:
+            climas.append(v)
+    for k, v in INSTR_KW.items():
+        if k in t and v[0] not in [i[0] for i in instr]:
+            instr.append(v)
+    if not genre:  # el clima sugiere el estilo
+        names = [c[0] for c in climas]
+        genre = ("R&B" if any(n in ("romántico", "sensual") for n in names) else
+                 "Lo-fi" if any(n in ("relajado", "tranquilo", "onírico", "lluvioso") for n in names) else
+                 "Trap" if any(n in ("oscuro", "agresivo", "rabioso", "fiestero") for n in names) else
+                 "Cinemático" if any(n in ("épico", "bélico", "motivador") for n in names) else "Boom bap")
+    (lo, hi), gdesc = _GEN_DESC.get(genre, ((86, 94), "hip hop beat"))
+    m = re.search(r"\b(\d{2,3})\s*(?:bpm)?\b", t)
+    if not bpm and m and 60 <= int(m.group(1)) <= 180:
+        bpm = int(m.group(1))
+    bpm = bpm or (lo + hi) // 2
+    mood_en = ", ".join(c[1] for c in climas) or "focused, groovy"
+    parts = [f"Instrumental hip hop beat for rapping, NO vocals, NO lyrics. {gdesc}. {bpm} BPM, 4/4.",
+             f"Mood: {mood_en}."]
+    if instr:
+        parts.append("Lead instruments: " + ", ".join(i[1] for i in instr) + ".")
+    extra = idea.strip()
+    if extra:
+        parts.append(f"Idea from the artist (in Spanish): \"{extra}\".")
+    parts.append(f"Steady groove leaving space for the rapper, loopable 16-bar sections, intro of 4 bars, "
+                 f"about {length_min} minutes, clean modern mix.")
+    mood_es = climas[0][0] if climas else ""
+    name = " ".join(x for x in [genre, mood_es, instr[0][0] if instr else "", f"{bpm} BPM"] if x)
+    summary = f"{genre}{' ' + ', '.join(c[0] for c in climas) if climas else ''}"
+    if instr:
+        summary += " con " + ", ".join(i[0] for i in instr)
+    summary += f", {bpm} BPM"
+    return {"name": name, "bpm": bpm, "genre": genre, "summary": summary, "prompt": " ".join(parts)}

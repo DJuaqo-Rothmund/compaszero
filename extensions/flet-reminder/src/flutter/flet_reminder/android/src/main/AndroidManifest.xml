@@ -4,6 +4,9 @@
     <!-- Android 11+: poder abrir Google Flow Music si está instalada -->
     <queries>
         <package android:name="com.google.android.apps.labs.reuben" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+        </intent>
     </queries>
     <application>
         <receiver android:name="com.compaszero.reminder.ReminderReceiver" android:exported="false" />

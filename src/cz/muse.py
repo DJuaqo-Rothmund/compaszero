@@ -43,8 +43,8 @@ SYSTEM = (
     "Respetas la voz, el tema y el vocabulario del autor; no lo corriges ni moralizas. "
     "Usa recursos que eleven la barra cuando aporten: calambur (mismos sonidos cortados en otras palabras), doble sentido, "
     "paronomasia, polisemia, aliteración, antítesis, metáfora y punchline; nunca los fuerces si suenan mal al rapear. "
-    "Antes de responder usa las herramientas: busca rimas reales con buscar_rimas o rimas_de_frase "
-    "y verifica la métrica con contar_silabas, ajustando hasta que el largo encaje. "
+    "Apóyate en los datos del motor de rimas que vienen en el pedido (son rimas reales del español). "
+    "Si tienes herramientas, úsalas como máximo una o dos veces para verificar rimas y sílabas. "
     "Respuesta final: SOLO las barras, una por línea, sin numerar, sin comillas ni explicaciones."
 )
 
@@ -134,8 +134,7 @@ class Muse:
         return {"error": "herramienta desconocida"}
 
     # ---------- pedido ----------
-    @staticmethod
-    def prompt(mode, bars, focus="", theme="", n=4, extra=""):
+    def prompt(self, mode, bars, focus="", theme="", n=4, extra=""):
         task = MODES[mode][1].format(n=n)
         ctx = "\n".join(bars[-16:]) if bars else "(todavía no hay barras)"
         sung = [count_line_sung(b) for b in bars[-8:] if b.strip()]
@@ -149,6 +148,9 @@ class Muse:
             parts.append(f"Largo de referencia: unas {avg} sílabas al rapear por barra.")
         if extra:
             parts.append(f"Indicaciones del autor: {extra}")
+        g = self.grounding(bars, focus)
+        if g:
+            parts.append(g)
         return "\n\n".join(parts)
 
     @staticmethod
@@ -160,47 +162,133 @@ class Muse:
                 out.append(ln)
         return out
 
-    def generate(self, key, text, tier="flash"):
-        """Devuelve (barras, modelo_usado). tier: 'flash' o 'pro'. Cae a modelos más livianos si no hay cupo."""
+    # ---------- datos locales para darle a la IA sin herramientas (más rápido) ----------
+    def grounding(self, bars, focus=""):
+        """Rimas, frases y calambures del final de la barra clave + métrica, calculados en el teléfono."""
+        line = focus or (bars[-1] if bars else "")
+        if not line.strip():
+            return ""
+        from .rhymes import last_word
+        lw = last_word(line)
+        out = [f"Datos del motor de rimas para «{line}» (úsalos, son rimas reales):"]
+        for kind, label in (("consonante", "consonantes"), ("asonante", "asonantes"), ("multisilabica", "multisilábicas")):
+            ws = self.rhymes.find(lw, kind, 18) if lw else []
+            if ws:
+                out.append(f"- Rimas {label} con «{lw}»: {', '.join(ws)}")
+        fr = self.rhymes.phrases(line, 3, 12)
+        if fr:
+            out.append(f"- Rimas de frase: {', '.join(fr)}")
+        cal = self.rhymes.calambur(line, 8)
+        if cal:
+            out.append(f"- Calambures posibles: {', '.join(cal)}")
+        return "\n".join(out)
+
+    def generate(self, key, text, tier="flash", progress=None, cancel=None):
+        """Devuelve (barras, modelo_usado). tier: 'flash' (rápido, sin herramientas) o 'pro' (revisa con herramientas).
+        progress(tipo, valor): ('estado', 'Buscando rimas…') o ('texto', lo escrito hasta ahora)."""
         models = self.load_models(key)
         chain = (models["pro"][:2] if tier == "pro" else []) + models["flash"][:2] + models["lite"][:1]
         last = None
         for model in chain:
             try:
-                return self._run(key, model, text), model
+                if progress:
+                    progress("estado", f"Conectando con {model}…")
+                return self._run(key, model, text, tools=model in models["pro"], progress=progress, cancel=cancel), model
             except MuseError as e:
                 last = e
                 if not e.args[0].startswith(("429", "404", "503", "500")):
                     break
         raise last or MuseError("0|Sin modelos disponibles")
 
-    def _run(self, key, model, text):
+    @staticmethod
+    def thinking(model):
+        """Razonamiento corto: responde mucho más rápido (las barras no necesitan pensar minutos)."""
+        m = re.search(r"gemini-(\d+)", model)
+        major = int(m.group(1)) if m else 2
+        if major >= 3:
+            return {"thinkingLevel": "low"}
+        return {"thinkingBudget": 128 if "pro" in model else 0}
+
+    def _stream(self, key, model, body, progress, cancel):
+        """streamGenerateContent (SSE): entrega el texto a medida que se escribe."""
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(f"{BASE}/models/{model}:streamGenerateContent?alt=sse", data=data, method="POST",
+                                     headers={"x-goog-api-key": key, "Content-Type": "application/json"})
+        parts, text = [], ""
+        try:
+            with urllib.request.urlopen(req, timeout=90, context=_ssl_context()) as r:
+                for raw in r:
+                    if cancel and cancel():
+                        raise MuseError("0|Cancelado")
+                    ln = raw.decode("utf-8", "ignore").strip()
+                    if not ln.startswith("data:"):
+                        continue
+                    chunk = json.loads(ln[5:])
+                    for c in chunk.get("candidates") or []:
+                        for p in (c.get("content") or {}).get("parts") or []:
+                            if "text" in p and not p.get("thought"):
+                                text += p["text"]
+                                if progress:
+                                    progress("texto", text)
+                                if parts and "text" in parts[-1] and not parts[-1].get("thought"):
+                                    parts[-1] = dict(parts[-1], text=parts[-1]["text"] + p["text"])
+                                    continue
+                            parts.append(p)
+                    if not chunk.get("candidates") and chunk.get("promptFeedback", {}).get("blockReason"):
+                        raise MuseError("0|Bloqueado: " + chunk["promptFeedback"]["blockReason"])
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode()).get("error", {}).get("message", "")
+            except Exception:
+                msg = ""
+            raise MuseError(f"{e.code}|{msg}")
+        except MuseError:
+            raise
+        except Exception as e:
+            raise MuseError(f"0|Sin conexión ({e})")
+        return parts
+
+    TOOL_LABELS = {"buscar_rimas": "Buscando rimas para «{palabra}»", "rimas_de_frase": "Buscando rimas de frase",
+                   "buscar_calambur": "Buscando calambures", "contar_silabas": "Contando sílabas de sus barras"}
+
+    def _run(self, key, model, text, tools=False, progress=None, cancel=None):
         contents = [{"role": "user", "parts": [{"text": text}]}]
-        body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "tools": _tools(),
-                "generationConfig": {"temperature": 1.0, "maxOutputTokens": 4096}}
-        for _ in range(8):
-            r = self._call(key, f"models/{model}:generateContent", dict(body, contents=contents))
-            cands = r.get("candidates") or []
-            if not cands:
-                raise MuseError("0|" + (r.get("promptFeedback", {}).get("blockReason") or "Respuesta vacía"))
-            content = cands[0].get("content") or {"role": "model", "parts": []}
-            parts = content.get("parts") or []
+        gen = {"temperature": 1.0, "maxOutputTokens": 2048, "thinkingConfig": self.thinking(model)}
+        body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "generationConfig": gen}
+        if tools:
+            body["tools"] = _tools()
+        for rnd in range(4):
+            if tools and rnd >= 2:  # ya revisó dos veces: que escriba
+                body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            if progress:
+                progress("estado", "Escribiendo…" if rnd == 0 else "Escribiendo con lo que encontró…")
+            try:
+                parts = self._stream(key, model, dict(body, contents=contents), progress, cancel)
+            except MuseError as e:
+                if e.args[0].startswith("400") and "thinking" in e.args[0].lower() and "thinkingConfig" in gen:
+                    gen.pop("thinkingConfig")
+                    continue
+                raise
             calls = [p["functionCall"] for p in parts if "functionCall" in p]
             if not calls:
                 lines = self.parse("".join(p.get("text", "") for p in parts if not p.get("thought")))
                 if not lines:
                     raise MuseError("0|La IA no devolvió barras; prueba otra vez")
                 return lines
-            contents.append(content)  # tal cual (conserva firmas de razonamiento)
-            contents.append({"role": "user", "parts": [
-                {"functionResponse": {"name": c["name"], "response": self.run_tool(c["name"], c.get("args") or {})}}
-                for c in calls]})
+            contents.append({"role": "model", "parts": parts})  # tal cual (conserva firmas de razonamiento)
+            results = []
+            for c in calls:
+                if progress:
+                    args = c.get("args") or {}
+                    progress("estado", self.TOOL_LABELS.get(c["name"], c["name"]).format(palabra=args.get("palabra", "")))
+                results.append({"functionResponse": {"name": c["name"], "response": self.run_tool(c["name"], c.get("args") or {})}})
+            contents.append({"role": "user", "parts": results})
         raise MuseError("0|La IA dio demasiadas vueltas; prueba otra vez")
 
-    def generate_async(self, key, text, tier, done):
+    def generate_async(self, key, text, tier, done, progress=None, cancel=None):
         def work():
             try:
-                lines, model = self.generate(key, text, tier)
+                lines, model = self.generate(key, text, tier, progress, cancel)
                 done(lines, model, None)
             except MuseError as e:
                 done(None, None, friendly(e))

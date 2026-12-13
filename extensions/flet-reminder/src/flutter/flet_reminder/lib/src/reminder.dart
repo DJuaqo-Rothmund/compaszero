@@ -16,7 +16,8 @@ class ReminderService extends FletService {
   Future<dynamic> _invokeMethod(String name, dynamic args) async {
     debugPrint("Reminder.$name");
     if (defaultTargetPlatform != TargetPlatform.android || kIsWeb) {
-      return name == "enabled" || name == "request_permission" || name == "open_app" ? false : null;
+      if (name == "open_app") return "no:solo en Android";
+      return name == "enabled" || name == "request_permission" ? false : null;
     }
     switch (name) {
       case "request_permission":
@@ -24,7 +25,7 @@ class ReminderService extends FletService {
       case "cancel_all":
         return await _channel.invokeMethod(name);
       case "open_app":
-        return await _channel.invokeMethod("open_app", {"package": args["package"]});
+        return await _channel.invokeMethod("open_app", {"package": args["package"], "url": args["url"]});
       case "schedule":
         return await _channel.invokeMethod("schedule", {"items": args["items"]});
       default:

@@ -559,6 +559,11 @@ class App:
             prompt = self.muse.prompt("seguir", [text], "", "", 4,
                                       "Esta frase es una idea suelta: desarróllala en barras que la continúen.")
 
+            def progress(kind, value):
+                if kind == "texto":
+                    musa_status.value = value
+                    safe_update(musa_status)
+
             def done(lines, model, err):
                 musa_status.value = err or "Toca + para guardar una barra junto a tu frase."
                 if lines:
@@ -567,7 +572,7 @@ class App:
                                                  ft.IconButton(ft.Icons.ADD, icon_color=L.accent,
                                                                on_click=lambda e, l=l: save_verse(l))]) for l in lines[:6]]
                 safe_update(musa_status, musa_box)
-            self.muse.generate_async(key, prompt, "flash", done)
+            self.muse.generate_async(key, prompt, "flash", done, progress)
 
         def rap(e):
             import random as _r
@@ -1528,16 +1533,17 @@ class App:
 
         async def open_flow(e):
             await ft.Clipboard().set(d["prompt"])
-            opened = False
+            res = "no:solo en Android"
             if self.reminder:
                 try:
-                    opened = await self.reminder.open_app(self.FLOW_MUSIC_APP)
-                except Exception:
-                    opened = False
-            if opened:
+                    res = await self.reminder.open_app(self.FLOW_MUSIC_APP, self.FLOW_MUSIC_URL)
+                except Exception as ex:
+                    res = f"no:{ex}"
+            if res.startswith("ok"):
                 self.snack("Prompt copiado: pégalo en Flow Music")
             else:
-                await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL)
+                self.snack(f"No pude abrir la app de Flow Music ({res[3:]}). Abro la web; el prompt ya está copiado.")
+                await ft.UrlLauncher().launch_url(self.FLOW_MUSIC_URL, mode=ft.LaunchMode.EXTERNAL_APPLICATION)
 
         async def upload(e):
             path = await self.pick_audio("Elige la pista que descargaste de Flow Music", d["name"])
@@ -2385,6 +2391,11 @@ class App:
         status = self.txt("", 12, L.muted)
         results = ft.Column(spacing=8)
         ring = ft.ProgressRing(width=18, height=18, stroke_width=2, color=L.accent, visible=False)
+        live = ft.Text("", size=19, font_family="Hand", color=L.accent)
+        live_box = ft.Container(live, bgcolor=W(.06, L.accent), border_radius=14, padding=12, visible=False,
+                                border=ft.Border.all(1, W(.35, L.accent)))
+        stop_btn = ft.TextButton(content=self.txt("Detener", 13, REC, "PoppinsSemi"), visible=False,
+                                 on_click=lambda e: st.update(cancel=True))
 
         def draw_modes():
             modes.controls = [self.chip(MODES[k][0], st["mode"] == k, lambda e, k=k: set_mode(k), small=True) for k in MODES]
@@ -2422,33 +2433,56 @@ class App:
                 return safe_update(status)
             if st["busy"]:
                 return
-            st["busy"] = True
-            ring.visible = True
-            status.value = "Musa está escribiendo…" if tier == "flash" else "Puliendo con Gemini Pro…"
-            safe_update(ring, status)
+            st.update(busy=True, cancel=False, phase="Preparando rimas…", t0=time.monotonic(), last=0)
+            ring.visible = stop_btn.visible = True
+            live.value, live_box.visible = "", False
+            status.value = st["phase"]
+            safe_update(ring, status, stop_btn, live_box)
             text = self.muse.prompt(st["mode"], bars, focus.value if focus.visible else "",
                                     theme.value if theme.visible else "", 4, (extra.value or "").strip())
             self.nb.count_request("Gemini")
 
+            def progress(kind, value):
+                if kind == "estado":
+                    st["phase"] = value
+                    return
+                now = time.monotonic()
+                if now - st["last"] < .12:  # no saturar la pantalla
+                    return
+                st["last"] = now
+                st["phase"] = "Escribiendo…"
+                live.value, live_box.visible = value, True
+                safe_update(live_box)
+
+            async def ticker():
+                while st["busy"]:
+                    status.value = f"{st['phase']}  ·  {time.monotonic() - st['t0']:.0f} s"
+                    safe_update(status)
+                    await asyncio.sleep(.5)
+            self.page.run_task(ticker)
+
             def done(lines, model, err):
+                secs = time.monotonic() - st["t0"]
                 st["busy"] = False
-                ring.visible = False
+                ring.visible = stop_btn.visible = live_box.visible = False
                 if err:
                     status.value = err
                 else:
-                    status.value = f"Propuestas de {model}. Tócalas para sumarlas a tu letra; la letra es tuya."
+                    status.value = f"Listo en {secs:.0f} s con {model}. Toca + para sumarlas a tu letra; la letra es tuya."
                     results.controls = [result_card(l) for l in lines[:8]] + results.controls[:8]
-                safe_update(ring, status, results)
-            self.muse.generate_async(key, text, tier, done)
+                safe_update(ring, status, results, stop_btn, live_box)
+            self.muse.generate_async(key, text, tier, done, progress, lambda: st.get("cancel"))
         draw_modes()
         self.sheet(ft.Column([
             ft.Row([self.muse_icon(None, 30), self.txt("Musa", 20, font="PoppinsSemi"),
                     self.txt("IA para escribir", 12, L.muted)], spacing=6,
                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
             modes, focus, theme, extra,
-            ft.Row([self.button("Generar", lambda e: run("flash"), expand=True, height=44),
+            ft.Row([self.button("Generar (rápido)", lambda e: run("flash"), expand=True, height=44),
                     self.button("Pulir con Pro", lambda e: run("pro"), primary=False, expand=True, height=44)], spacing=8),
-            ft.Row([ring, ft.Container(status, expand=True)], spacing=8), results], spacing=12, tight=True))
+            self.txt("Rápido: escribe en vivo en segundos. Pro: revisa rimas y sílabas, tarda más.", 11, L.muted),
+            ft.Row([ring, ft.Container(status, expand=True), stop_btn], spacing=8,
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER), live_box, results], spacing=12, tight=True))
 
     # ================= ajustes =================
     def open_settings(self):
@@ -2586,6 +2620,19 @@ async def main(page: ft.Page):
         app.render()
         await app.live_toggle()
     if demo == "song:muse":
+        if os.getenv("CZ_FAKE_MUSE"):
+            import time as _t
+            app.nb.set_setting("gemini_api_key", "demo")
+            app.muse.models = {"flash": ["gemini-3.5-flash"], "pro": ["p"], "lite": ["l"]}
+
+            def fake_stream(key, model, body, progress, cancel):
+                full = ("La noche me presta su tinta y su cielo\nescribo descalzo caminando en el hielo\n"
+                        "mi barrio es un faro que nunca se apaga\ny cada derrota la pago con rima y con saga")
+                for i in range(0, len(full), 6):
+                    _t.sleep(.12)
+                    progress("texto", full[:i + 6])
+                return [{"text": full}]
+            app.muse._stream = fake_stream
         app.screen = "song"
         app.render()
         app.muse_sheet(app.nb.song(app.song_id))

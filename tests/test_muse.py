@@ -19,22 +19,62 @@ def test_parse():
 
 def test_tool_loop(monkeypatch):
     m = M.Muse(RhymeIndex())
-    m.models = {"flash": ["f"], "pro": ["p"], "lite": ["l"]}
-    calls = []
+    m.models = {"flash": ["gemini-2.5-flash"], "pro": ["gemini-2.5-pro"], "lite": ["l"]}
+    events = []
 
-    def fake(key, path, body=None, timeout=60):
-        calls.append((path, body))
-        if path.startswith("models/p"):
+    def fake(key, model, body, progress, cancel):
+        if "pro" in model:
+            assert "tools" in body and body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 128}
             raise M.MuseError("429|quota")
-        if len(body["contents"]) == 1:
-            return {"candidates": [{"content": {"role": "model", "parts": [
-                {"functionCall": {"name": "contar_silabas", "args": {"barras": ["nace la idea"]}}}]}}]}
+        assert "tools" not in body and body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+        progress("texto", "barra uno")
+        return [{"text": "barra uno\nbarra dos"}]
+    monkeypatch.setattr(m, "_stream", fake)
+    lines, model = m.generate("k", "x", "pro", progress=lambda k, v: events.append((k, v)))
+    assert lines == ["barra uno", "barra dos"] and model == "gemini-2.5-flash"
+    assert ("texto", "barra uno") in events and any(k == "estado" for k, _ in events)
+
+
+def test_pro_tools_then_write(monkeypatch):
+    m = M.Muse(RhymeIndex())
+    rounds = []
+
+    def fake(key, model, body, progress, cancel):
+        rounds.append(body)
+        if len(rounds) == 1:
+            return [{"functionCall": {"name": "contar_silabas", "args": {"barras": ["nace la idea"]}}}]
         resp = body["contents"][-1]["parts"][0]["functionResponse"]["response"]
         assert resp["conteo"][0]["al_rapear"] == 5
-        return {"candidates": [{"content": {"parts": [{"text": "barra uno\nbarra dos"}]}}]}
-    monkeypatch.setattr(m, "_call", fake)
-    lines, model = m.generate("k", "x", "pro")
-    assert lines == ["barra uno", "barra dos"] and model == "f"
+        return [{"text": "lista"}]
+    monkeypatch.setattr(m, "_stream", fake)
+    assert m._run("k", "gemini-3.5-pro", "x", tools=True) == ["lista"]
+    assert rounds[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+
+
+def test_sse_stream(monkeypatch):
+    import http.server, threading, json as J
+    chunks = [{"candidates": [{"content": {"parts": [{"text": "Primera barra\n"}]}}]},
+              {"candidates": [{"content": {"parts": [{"text": "segunda barra"}]}}]}]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for c in chunks:
+                self.wfile.write(f"data: {J.dumps(c)}\r\n\r\n".encode())
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(M, "BASE", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setattr(M, "_ssl_context", lambda: None)
+    seen = []
+    parts = M.Muse(RhymeIndex())._stream("k", "m", {}, lambda k, v: seen.append(v), None)
+    srv.shutdown()
+    assert parts == [{"text": "Primera barra\nsegunda barra"}] and seen[-1] == "Primera barra\nsegunda barra"
 
 
 def test_key_not_in_backup(tmp_path):

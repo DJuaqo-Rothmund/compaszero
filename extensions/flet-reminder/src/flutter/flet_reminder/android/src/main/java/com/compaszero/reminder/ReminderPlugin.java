@@ -66,15 +66,7 @@ public class ReminderPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
                     }
                     return;
                 case "open_app":
-                    String pkg = call.argument("package");
-                    android.content.Intent launch = pkg == null ? null : ctx.getPackageManager().getLaunchIntentForPackage(pkg);
-                    if (launch == null) {
-                        result.success(false);
-                        return;
-                    }
-                    launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(launch);
-                    result.success(true);
+                    result.success(openApp(call.argument("package"), call.argument("url")));
                     return;
                 case "cancel_all":
                     Store.cancelAll(ctx);
@@ -105,6 +97,50 @@ public class ReminderPlugin implements FlutterPlugin, MethodChannel.MethodCallHa
             }
         } catch (Exception e) {
             result.error("reminder", e.getMessage(), null);
+        }
+    }
+
+    /** Abre otra app: 1) su pantalla de inicio, 2) cualquier actividad de inicio del paquete, 3) su enlace web
+     *  dentro de esa app. Devuelve "ok:..." o "no:<motivo>". */
+    private String openApp(String pkg, String url) {
+        if (pkg == null) return "no:sin paquete";
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        Context base = activity != null ? activity : ctx;
+        try {
+            android.content.Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                base.startActivity(launch);
+                return "ok:launcher";
+            }
+            android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN);
+            main.setPackage(pkg);
+            java.util.List<android.content.pm.ResolveInfo> acts = pm.queryIntentActivities(main, 0);
+            if (!acts.isEmpty()) {
+                android.content.pm.ActivityInfo ai = acts.get(0).activityInfo;
+                main.setClassName(ai.packageName, ai.name);
+                main.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                base.startActivity(main);
+                return "ok:main";
+            }
+            if (url != null) {
+                android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(url));
+                view.setPackage(pkg);
+                view.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (view.resolveActivity(pm) != null) {
+                    base.startActivity(view);
+                    return "ok:link";
+                }
+            }
+            try {
+                pm.getPackageInfo(pkg, 0);
+                return "no:instalada pero sin pantalla para abrir";
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                return "no:no instalada (o Android no la deja ver)";
+            }
+        } catch (Exception e) {
+            return "no:" + e.getMessage();
         }
     }
 

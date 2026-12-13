@@ -1664,7 +1664,7 @@ class App:
 
             def toggle(e):
                 body.visible = not body.visible
-                arrow.name = ft.Icons.EXPAND_LESS if body.visible else ft.Icons.EXPAND_MORE
+                arrow.icon = ft.Icons.EXPAND_LESS if body.visible else ft.Icons.EXPAND_MORE
                 safe_update(body, arrow)
             head = ft.Container(ft.Row([self.txt(title, 13, L.text, "PoppinsMedium"), arrow], spacing=2,
                                        vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -2632,21 +2632,65 @@ class App:
             draw_modes()
             safe_update(modes, focus, theme)
 
+        st["sel"] = []  # [(línea, marcado, refrescar)]
+        sel_btn = ft.Container()
+        is_replace = lambda: target is not None and st["mode"] in ("interna", "reescribir")
+
+        def insert(line):
+            if is_replace():
+                self.nb.update_bar(target.id, line)
+            elif st["anchor"] is not None:
+                st["anchor"] = self.nb.add_bar(line, song.id, after_id=st["anchor"])  # encadena en orden
+            else:
+                self.nb.add_bar(line, song.id, self.section)
+
+        def draw_footer():
+            n = sum(1 for it in st["sel"] if it["on"] and not it["done"])
+            left = [it for it in st["sel"] if not it["done"]]
+            footer.visible = bool(left) and not is_replace()
+            footer.content = ft.Row([
+                self.button(f"Insertar {n} marcada{'s' if n != 1 else ''}" if n else "Marca las que quieras",
+                            (lambda e: insert_marked(False)) if n else None, primary=bool(n), expand=True, height=44),
+                self.button("Todas", lambda e: insert_marked(True), primary=False, height=44)], spacing=8)
+            safe_update(footer)
+
+        def insert_marked(all_):
+            items = [it for it in st["sel"] if not it["done"] and (all_ or it["on"])]
+            for it in items:
+                insert(it["line"])
+                it["done"] = True
+                it["paint"]()
+            self.snack(f"{len(items)} barra{'s' if len(items) != 1 else ''} en tu letra")
+            draw_footer()
+            self.render()
+
         def result_card(line):
-            replace = target is not None and MODES[st["mode"]] and st["mode"] in ("interna", "reescribir")
+            it = {"line": line, "on": False, "done": False}
+            check = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, size=22, color=L.muted)
+
+            def paint():
+                check.icon = (ft.Icons.CHECK_CIRCLE if it["done"] else
+                              ft.Icons.CHECK_CIRCLE_OUTLINE if it["on"] else ft.Icons.RADIO_BUTTON_UNCHECKED)
+                check.color = L.accent if (it["on"] or it["done"]) else L.muted
+                btn_add.disabled = it["done"]
+                box.border = ft.Border.all(1.5, L.accent) if it["on"] and not it["done"] else ft.Border.all(1, W(.6, L.line))
+                box.opacity = .55 if it["done"] else 1
+                safe_update(box)
+            it["paint"] = paint
+
+            def toggle(e):
+                if it["done"]:
+                    return
+                it["on"] = not it["on"]
+                paint()
+                draw_footer()
 
             def add(e):
-                if replace:
-                    self.nb.update_bar(target.id, line)
-                    self.snack("Verso reemplazado")
-                elif st["anchor"] is not None:
-                    st["anchor"] = self.nb.add_bar(line, song.id, after_id=st["anchor"])  # encadena en orden
-                    self.snack("Barra insertada")
-                else:
-                    self.nb.add_bar(line, song.id, self.section)
-                    self.snack("Barra agregada")
-                btn_add.disabled = True
-                safe_update(btn_add)
+                insert(line)
+                it["done"] = True
+                paint()
+                draw_footer()
+                self.snack("Verso reemplazado" if is_replace() else "Barra en tu letra")
                 self.render()
 
             def idea(e):
@@ -2654,12 +2698,18 @@ class App:
                 btn_idea.disabled = True
                 self.snack("Guardada en Ideas")
                 safe_update(btn_idea)
-            label = "Reemplazar" if replace else ("+ Insertar aquí" if st["anchor"] is not None else f"+ a {self.section}")
+            label = "Reemplazar" if is_replace() else ("+ Insertar" if st["anchor"] is not None else f"+ a {self.section}")
             btn_add = ft.TextButton(content=self.txt(label, 12, L.accent, "PoppinsSemi"), on_click=add)
             btn_idea = ft.TextButton(content=self.txt("Idea", 12, L.muted, "PoppinsSemi"), on_click=idea)
-            return self.card(ft.Column([self.rich_text(line, 18), ft.Row([
-                self.txt(f"{count_line_sung(line)} al rapear", 11, L.muted), ft.Container(expand=True), btn_idea, btn_add],
-                vertical_alignment=ft.CrossAxisAlignment.CENTER)], spacing=2), padding=12)
+            box = ft.Container(ft.Column([
+                ft.Row([ft.Container(self.rich_text(line, 18), expand=True), check],
+                       vertical_alignment=ft.CrossAxisAlignment.START),
+                ft.Row([self.txt(f"{count_line_sung(line)} al rapear", 11, L.muted), ft.Container(expand=True),
+                        btn_idea, btn_add], vertical_alignment=ft.CrossAxisAlignment.CENTER)], spacing=0),
+                padding=ft.Padding.only(left=14, top=10, right=10, bottom=2), border_radius=16,
+                bgcolor=W(.9, L.surface2), border=ft.Border.all(1, W(.6, L.line)), on_click=toggle, ink=True)
+            st["new"].append(it)
+            return box
 
         def run(tier):
             key = self.nb.get_setting("gemini_api_key")
@@ -2704,21 +2754,45 @@ class App:
                 if err:
                     status.value = err
                 else:
-                    status.value = f"Listo en {secs:.0f} s con {model}. Toca + para sumarlas a tu letra; la letra es tuya."
-                    results.controls = [result_card(l) for l in lines[:8]] + results.controls[:8]
+                    status.value = (f"Listo en {secs:.0f} s con {model}. Marca las que te gusten y desliza para ver todas."
+                                    if len(lines) > 1 else f"Listo en {secs:.0f} s con {model}.")
+                    st["new"] = []
+                    results.controls = [result_card(l) for l in lines[:10]] + results.controls[:12]
+                    st["sel"] = st["new"] + st["sel"]
+                    set_opts(False)
+                    draw_footer()
                 safe_update(ring, status, results, stop_btn, live_box)
             self.muse.generate_async(key, text, tier, done, progress, lambda: st.get("cancel"))
         draw_modes()
-        self.sheet(ft.Column([
-            ft.Row([self.muse_icon(None, 30), self.txt("Musa", 20, font="PoppinsSemi"),
-                    self.txt("IA para escribir", 12, L.muted)], spacing=6,
-                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            modes, focus, theme, extra,
-            ft.Row([self.button("Generar (rápido)", lambda e: run("flash"), expand=True, height=44),
-                    self.button("Pulir con Pro", lambda e: run("pro"), primary=False, expand=True, height=44)], spacing=8),
-            self.txt("Rápido: escribe en vivo en segundos. Pro: revisa rimas y sílabas, tarda más.", 11, L.muted),
-            ft.Row([ring, ft.Container(status, expand=True), stop_btn], spacing=8,
-                   vertical_alignment=ft.CrossAxisAlignment.CENTER), live_box, results], spacing=12, tight=True))
+        opts = ft.Column([modes, focus, theme, extra,
+                          ft.Row([self.button("Generar (rápido)", lambda e: run("flash"), expand=True, height=44),
+                                  self.button("Pulir con Pro", lambda e: run("pro"), primary=False, expand=True, height=44)],
+                                 spacing=8),
+                          self.txt("Rápido: escribe en vivo en segundos. Pro: revisa rimas y sílabas, tarda más.", 11, L.muted)],
+                         spacing=10)
+        opts_arrow = ft.Icon(ft.Icons.EXPAND_LESS, size=18, color=L.muted)
+        opts_label = self.txt("Opciones", 12, L.muted, "PoppinsSemi")
+
+        def set_opts(show):
+            opts.visible = show
+            opts_arrow.icon = ft.Icons.EXPAND_LESS if show else ft.Icons.EXPAND_MORE
+            opts_label.value = "Ocultar opciones" if show else "Opciones y generar más"
+            safe_update(opts, opts_arrow, opts_label)
+        opts_toggle = ft.Container(ft.Row([opts_label, opts_arrow], spacing=2, tight=True), on_click=lambda e: set_opts(not opts.visible),
+                                   padding=ft.Padding.symmetric(vertical=4, horizontal=10), border_radius=14, ink=True,
+                                   bgcolor=W(.9, L.surface2))
+        footer = ft.Container(visible=False, padding=ft.Padding.only(top=8))
+        if target is not None:
+            opts.visible = False
+            opts_label.value, opts_arrow.icon = "Opciones y generar más", ft.Icons.EXPAND_MORE
+        body = ft.ListView([opts, ft.Row([ring, ft.Container(status, expand=True), stop_btn], spacing=8,
+                                         vertical_alignment=ft.CrossAxisAlignment.CENTER), live_box, results],
+                           spacing=12, expand=True, padding=ft.Padding.only(bottom=12))
+        h = (self.page.height or 800) * .86
+        self.sheet(ft.Container(ft.Column([
+            ft.Row([self.muse_icon(None, 30), self.txt("Musa", 20, font="PoppinsSemi"), ft.Container(expand=True), opts_toggle],
+                   spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            body, footer], spacing=8), height=h))
         if target is not None:  # la varita ya dijo qué hacer: empieza al tiro
             run("flash")
 
@@ -2877,6 +2951,17 @@ async def main(page: ft.Page):
             app.muse_sheet(app.nb.song(app.song_id))
     if demo == "home:builder":
         app.beat_builder_sheet("romántica con saxofón")
+    if demo == "song:musemany":
+        app.screen = "song"
+        app.render()
+        app.nb.set_setting("gemini_api_key", "demo")
+
+        def fake(key, text, tier, done, progress, cancel):
+            done(["Mi barrio es un faro que nunca se apaga", "cada derrota la pago con rima y con saga",
+                  "camino descalzo pisando el asfalto", "si caigo me paro, si dudo me salto",
+                  "la luna me firma la deuda en la esquina", "y el eco del bloque me sirve de vitamina"], "gemini-3.5-flash", None)
+        app.muse.generate_async = fake
+        app.muse_sheet(app.nb.song(app.song_id), mode="seguir", target=app.nb.bars(app.song_id)[1])
     if demo in ("song:wand", "song:wandrun"):
         app.screen = "song"
         app.render()

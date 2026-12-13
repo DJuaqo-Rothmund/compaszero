@@ -121,7 +121,11 @@ class App:
         self.discover_state = {"style": "Boom bap", "source": "Openverse", "query": "", "publish": False,
                                "results": [], "page": 1, "status": ""}
         # servicios nativos (se guardan referencias para que no se liberen)
-        self.beat_audio = fa.Audio(release_mode=fa.ReleaseMode.LOOP, volume=.9)
+        # MIX_WITH_OTHERS: que el dictado de Android no le quite el sonido a la pista
+        self.beat_audio = fa.Audio(release_mode=fa.ReleaseMode.LOOP, volume=.9,
+                                   context=fa.AudioContext(focus=fa.AudioFocus.MIX_WITH_OTHERS),
+                                   on_state_change=self.beat_state)
+        self.beat_state_now = None
         self.take_audio = fa.Audio(release_mode=fa.ReleaseMode.STOP)
         # radio de inspiración: suena en cualquier pantalla
         self.radio_audio = fa.Audio(release_mode=fa.ReleaseMode.STOP, volume=.85,
@@ -1099,15 +1103,33 @@ class App:
                          on_click=lambda e: self.pick_song_beat(song)),
             ft.Row(self.metro, spacing=5)], vertical_alignment=ft.CrossAxisAlignment.CENTER), padding=10)
 
+    def beat_state(self, e):
+        self.beat_state_now = str(getattr(e, "state", ""))
+
     async def play_beat(self, path, bpm, on_beat=None):
         await self.radio_pause()
         await self.stop_beat()
+        if path and not path.startswith("http") and not os.path.exists(path):
+            self.snack("No encuentro el archivo de la pista; vuelve a subirla.")
         self.beat_audio.src = path
+        self.beat_state_now = None
         self.beat_audio.update()
         try:
             await self.beat_audio.play()
         except Exception as ex:
             self.snack(f"No se pudo reproducir la pista: {ex}")
+
+        async def watchdog():  # si a los 2 s no suena, reintenta y avisa
+            await asyncio.sleep(2)
+            if self.beat_playing == path and "playing" not in (self.beat_state_now or "").lower():
+                try:
+                    await self.beat_audio.play()
+                except Exception:
+                    pass
+                await asyncio.sleep(1.5)
+                if self.beat_playing == path and "playing" not in (self.beat_state_now or "").lower():
+                    self.snack("La pista no está sonando: revisa el volumen multimedia o vuelve a subirla.")
+        self.page.run_task(watchdog)
         self.beat_playing = path
         self.metronome_task = asyncio.create_task(self.metronome(bpm, on_beat))
 
@@ -1313,7 +1335,9 @@ class App:
         if self.speech_target in ("freestyle", "live", "fill") and (
                 getattr(self, "fs_running", False) or getattr(self, "live_running", False) or getattr(self, "fill_running", False)):
             if not e.permanent or "no_match" in e.message or "speech_timeout" in e.message:
-                self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
+                async def go():
+                    await self.speech.listen(locale="es_ES", pause_for=4, listen_for=120)
+                self.page.run_task(go)
                 return
         self.snack(f"Voz: {e.message}")
 
@@ -1607,6 +1631,7 @@ class App:
         st = {"d": inspiration.custom_beat_prompt(idea)}
         field = self.field("¿Cómo quieres tu pista?", idea, multiline=True,
                            hint="Ej.: romántica con saxofón · trap oscuro con violín 140 · chill de lluvia con piano")
+        field.min_lines, field.max_lines = 4, 10
         summary = self.txt("", 15, L.text, "PoppinsMedium")
         prompt = ft.Text("", selectable=True, size=12, font_family="Mono", color=L.text)
         bpm_txt = self.txt("", 12, L.muted)
@@ -1632,10 +1657,27 @@ class App:
             safe_update(field)
             refresh()
 
-        def group(title, words):
-            return ft.Column([self.txt(title, 12, L.muted), ft.Row(
-                [self.chip(w, False, lambda e, w=w: add_word(w), small=True) for w in words],
-                scroll=ft.ScrollMode.AUTO, spacing=6)], spacing=4)
+        def group(title, words):  # desplegable: cerrado ocupa una línea
+            body = ft.Row([self.chip(w, False, lambda e, w=w: add_word(w), small=True) for w in words],
+                          wrap=True, spacing=6, run_spacing=6, visible=False)
+            arrow = ft.Icon(ft.Icons.EXPAND_MORE, size=18, color=L.muted)
+
+            def toggle(e):
+                body.visible = not body.visible
+                arrow.name = ft.Icons.EXPAND_LESS if body.visible else ft.Icons.EXPAND_MORE
+                safe_update(body, arrow)
+            head = ft.Container(ft.Row([self.txt(title, 13, L.text, "PoppinsMedium"), arrow], spacing=2,
+                                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                                padding=ft.Padding.symmetric(vertical=6, horizontal=12), border_radius=16,
+                                bgcolor=W(.9, L.surface2), on_click=toggle, ink=True)
+            return head, body
+        heads, bodies = zip(*[group("Estilo", ["boom bap", "trap", "lo-fi", "drill", "jazz", "R&B", "cumbia", "funk",
+                                                "rock", "old school", "reggaetón", "cinemático"]),
+                              group("Clima", ["romántica", "triste", "oscura", "épica", "chill", "nocturna", "alegre",
+                                              "callejera", "misteriosa", "nostálgica", "motivadora"]),
+                              group("Instrumentos", ["saxofón", "piano", "guitarra", "violín", "trompeta", "charango",
+                                                     "sinte", "808", "rhodes", "flauta", "acordeón", "coros", "chelo",
+                                                     "quena", "bongós"])])
 
         async def copy(e):
             await ft.Clipboard().set(st["d"]["prompt"])
@@ -1654,10 +1696,7 @@ class App:
             ft.Row([ft.Icon(ft.Icons.TUNE, color=L.accent), self.txt("Crea tu pista", 20, font="PoppinsSemi")], spacing=8),
             self.txt("Escribe la idea con tus palabras; la app la convierte en un prompt detallado para Flow Music.", 12, L.muted),
             field,
-            group("Estilo", ["boom bap", "trap", "lo-fi", "drill", "jazz", "R&B", "cumbia", "funk", "rock", "old school"]),
-            group("Clima", ["romántica", "triste", "oscura", "épica", "chill", "nocturna", "alegre", "callejera", "misteriosa"]),
-            group("Instrumentos", ["saxofón", "piano", "guitarra", "violín", "trompeta", "charango", "sinte", "808",
-                                   "rhodes", "flauta", "acordeón", "coros"]),
+            ft.Row(list(heads), spacing=6, wrap=True), *bodies,
             ft.Column([bpm_txt, slider], spacing=0),
             summary,
             ft.Container(prompt, bgcolor=L.surface2, border_radius=14, padding=12),
@@ -1681,10 +1720,23 @@ class App:
         self.fill_running, self.fill_t0 = True, time.monotonic()
         self.speech_target = "fill"
         self.fill_paint_words()
+        self.fill_clock.value, self.fill_clock.color = "Cargando la pista…", REC
+        self.fill_dot.bgcolor = "#3D0712"
+        safe_update(self.fill_clock, self.fill_dot)
+        st = {"listening": False}
 
         async def on_beat(n):
             if not self.fill_running:
                 return
+            if n <= 4:  # cuenta de entrada: 1 compás antes de rapear
+                self.fill_dot.bgcolor = REC if n % 2 else "#3D0712"
+                self.fill_clock.value = f"Entra en {5 - n}…"
+                safe_update(self.fill_dot, self.fill_clock)
+                return
+            if not st["listening"]:
+                st["listening"] = True
+                self.page.run_task(self.speech.listen, locale="es_ES", pause_for=4, listen_for=120)
+            n -= 4
             bar = (n - 1) // 4 + 1
             self.fill_dot.bgcolor = REC if n % 4 == 1 else "#3D0712"
             if bar > self.FILL_BARS:
@@ -1694,7 +1746,6 @@ class App:
             self.fill_clock.color = REC
             safe_update(self.fill_dot, self.fill_clock)
         await self.play_beat(self.fill_beat, bpm_of(self.fill_beat), on_beat)
-        await self.speech.listen(locale="es_ES", pause_for=4, listen_for=120)
 
     def fill_on_result(self, text, final):
         if not self.fill_running:

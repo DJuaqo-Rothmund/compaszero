@@ -2959,7 +2959,10 @@ async def main(page: ft.Page):
         def fake(key, text, tier, done, progress, cancel):
             done(["Mi barrio es un faro que nunca se apaga", "cada derrota la pago con rima y con saga",
                   "camino descalzo pisando el asfalto", "si caigo me paro, si dudo me salto",
-                  "la luna me firma la deuda en la esquina", "y el eco del bloque me sirve de vitamina"], "gemini-3.5-flash", None)
+                  "la luna me firma la deuda en la esquina", "y el eco del bloque me sirve de vitamina",
+                  "guardo silencio pero el ritmo me delata", "la calle me enseña lo que el libro no relata",
+                  "escribo con tinta de noches sin sueño", "y cada compás me recuerda quién es el dueño"],
+                 "gemini-3.5-flash", None)
         app.muse.generate_async = fake
         app.muse_sheet(app.nb.song(app.song_id), mode="seguir", target=app.nb.bars(app.song_id)[1])
     if demo in ("song:wand", "song:wandrun"):
